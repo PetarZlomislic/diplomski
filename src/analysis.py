@@ -327,17 +327,31 @@ def _style(ax) -> None:
         ax.spines[side].set_color(GRID)
 
 
+def band(cv: pd.DataFrame, col: str) -> pd.DataFrame:
+    """Seed mean and min-max band of `col` per (model, severity).
+
+    The figures and any other reader (the dashboard draws the same curves) must agree, so this
+    aggregation lives here rather than inside the plotting code.
+    """
+    return cv.groupby(["model", "severity"])[col].agg(["mean", "min", "max"]).reset_index()
+
+
+def panel_degradations(cv: pd.DataFrame) -> list[str]:
+    """The degradations to show, in the canonical order, unknown ones last."""
+    return [d for d in DEGRADATIONS if d in set(cv["degradation"])] + sorted(
+        set(cv["degradation"]) - set(DEGRADATIONS))
+
+
 def plot_panels(cv: pd.DataFrame, col: str, ylabel: str, title: str, path: Path,
                 colors: dict[str, str], ylim: tuple[float, float] | None = None) -> None:
     """One panel per degradation, one line per config: seed mean, seed min-max band."""
-    degs = [d for d in DEGRADATIONS if d in set(cv["degradation"])] + sorted(
-        set(cv["degradation"]) - set(DEGRADATIONS))
+    degs = panel_degradations(cv)
     fig, axes = plt.subplots(1, len(degs), figsize=(3.4 * len(degs) + 0.6, 3.6), dpi=150,
                              squeeze=False)
     fig.patch.set_facecolor(SURFACE)
     for ax, deg in zip(axes[0], degs):
         d = cv[cv["degradation"] == deg]
-        s = d.groupby(["model", "severity"])[col].agg(["mean", "min", "max"]).reset_index()
+        s = band(d, col)
         ends = []
         for model, g in s.groupby("model"):
             g = g.sort_values("severity")

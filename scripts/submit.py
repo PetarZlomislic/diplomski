@@ -303,6 +303,26 @@ def download_outputs(kernel: str, out_dir: Path) -> int:
 JOB_OVERHEAD_GB = 5  # repo, uv env and caches next to the downloaded datasets
 
 
+def gpu_quota(retries: int = 3) -> tuple[dict | None, str]:
+    """Kaggle's GPU quota as ({resource, remaining, refreshAt}, "") or (None, why not).
+    Transient network errors happen, so retry before giving up."""
+    env = os.environ | {"PYTHONUTF8": "1"}
+    err = ""
+    for attempt in range(retries):
+        res = subprocess.run(["kaggle", "quota", "--format", "json"], capture_output=True,
+                             text=True, env=env)
+        try:  # the CLI may print an "outdated version" warning line before the JSON
+            quota = json.loads(res.stdout[res.stdout.index("["):])
+            return next(q for q in quota if q["resource"] == "GPU"), ""
+        except (ValueError, StopIteration):
+            lines = [ln for ln in (res.stderr + res.stdout).splitlines()
+                     if ln.strip() and "outdated" not in ln]
+            err = (lines or [""])[-1][:120]
+            if attempt < retries - 1:
+                time.sleep(5 * (attempt + 1))
+    return None, err or "no JSON"
+
+
 def kaggle_unusable(a: argparse.Namespace, w, hours: float) -> str | None:
     """Why the Kaggle kernel cannot take this job right now (None: it can)."""
     import plan
@@ -325,21 +345,9 @@ def kaggle_unusable(a: argparse.Namespace, w, hours: float) -> str | None:
     if re.search(r"running|queued", status, re.IGNORECASE):
         return f"{kernel} is still running (a push would replace it)"
     if w.gpu:
-        gpu, err = None, ""
-        for attempt in range(3):  # transient network errors happen; retry before giving up
-            res = subprocess.run(["kaggle", "quota", "--format", "json"], capture_output=True,
-                                 text=True, env=env)
-            try:  # the CLI may print an "outdated version" warning line before the JSON
-                quota = json.loads(res.stdout[res.stdout.index("["):])
-                gpu = next(q for q in quota if q["resource"] == "GPU")
-                break
-            except (ValueError, StopIteration):
-                lines = [ln for ln in (res.stderr + res.stdout).splitlines()
-                         if ln.strip() and "outdated" not in ln]
-                err = (lines or [""])[-1][:120]
-                time.sleep(5 * (attempt + 1))
+        gpu, err = gpu_quota()
         if gpu is None:
-            return f"cannot read the GPU quota (`kaggle quota`: {err or 'no JSON'})"
+            return f"cannot read the GPU quota (`kaggle quota`: {err})"
         left = float(gpu["remaining"].rstrip("h"))
         if left < hours * plan.SAFETY:
             return f"GPU quota {left:g} h left (refills {gpu['refreshAt']})"
@@ -358,8 +366,38 @@ def hf_unusable(api) -> str | None:
     return None
 
 
-def auto(a: argparse.Namespace, overrides: list[str]) -> int:
-    """Predict time and cost everywhere usable now; submit to the best trade-off."""
+@dataclass
+class Planned:
+    """Everything auto() works out before it submits anything.
+
+    Also what the dashboard reads to price a job it has not submitted yet, so the two cannot
+    disagree about what a run costs.
+    """
+    ranked: list  # plan.Option, best first; the unusable last, each with why_not set
+    work: object  # plan.Work
+    data_gb: float
+    kaggle: object  # plan.Option for the Kaggle kernel
+    hf: list  # one plan.Option per HF Jobs flavor
+    repos: list
+    unmirrored: list  # repos Kaggle has no mirror for, so the kernel downloads them
+    private: list  # of those, the ones needing the kernel's HF_TOKEN secret
+    need_disk: float
+    need_ram: float
+    timeout_h: float
+    deadline_h: float | None
+
+
+def rank_options(a: argparse.Namespace, overrides: list[str], *,
+                 check_availability: bool = True) -> Planned:
+    """Predict every option's wall time and cost, best trade-off first.
+
+    `a` needs the `auto` command's arguments: entry, data, sweep, gpu, min_disk, min_ram,
+    timeout, time_value, deadline.
+
+    check_availability=False keeps the prediction but skips asking whether each service could
+    take a job right now, which costs a Kaggle status call, the quota and a whoami: seconds
+    that an estimate refreshed while someone types must not pay.
+    """
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")  # manifest download
     import plan
     from huggingface_hub import HfApi
@@ -386,28 +424,39 @@ def auto(a: argparse.Namespace, overrides: list[str]) -> int:
     if not prep:
         kaggle.need_disk = kaggle.download_gb + JOB_OVERHEAD_GB
     plan.predict(w, kaggle, timeout_h)
-    kaggle.why_not = kaggle_unusable(a, w, kaggle.hours)
+    if check_availability:
+        kaggle.why_not = kaggle_unusable(a, w, kaggle.hours)
     hf = plan.hf_options(api)
-    hf_why = hf_unusable(api)  # once: whoami is rate-limited
-    for o in hf:
-        o.why_not = hf_why
+    if check_availability:
+        hf_why = hf_unusable(api)  # once: whoami is rate-limited
+        for o in hf:
+            o.why_not = hf_why
     deadline_h = a.deadline and seconds(a.deadline) / 3600
-    timeout_given = a.timeout
+    ranked = plan.plan(w, [kaggle, *hf], a.time_value, deadline_h, timeout_h, need_disk,
+                       need_ram)
+    return Planned(ranked, w, data_gb, kaggle, hf, repos, unmirrored, private, need_disk,
+                   need_ram, timeout_h, deadline_h)
+
+
+def auto(a: argparse.Namespace, overrides: list[str]) -> int:
+    """Predict time and cost everywhere usable now; submit to the best trade-off."""
+    import plan
+
+    p = rank_options(a, overrides)
+    ranked, timeout_given = p.ranked, a.timeout
     while True:
-        ranked = plan.plan(w, [kaggle, *hf], a.time_value, deadline_h, timeout_h, need_disk,
-                           need_ram)
-        show_plan(ranked, a, w, data_gb)
+        show_plan(ranked, a, p.work, p.data_gb)
         best = ranked[0]
         if best.why_not:
             die("nothing can run this job right now")
-        a.min_free_gb = (round(need_disk) if best.name != "kaggle" and repos else
-                         round(kaggle.need_disk) if unmirrored else None)
-        a.gpu = w.gpu
-        a.timeout = timeout_given or (plan.suggested_timeout(best.hours) if w.modelled
+        a.min_free_gb = (round(p.need_disk) if best.name != "kaggle" and p.repos else
+                         round(p.kaggle.need_disk) if p.unmirrored else None)
+        a.gpu = p.work.gpu
+        a.timeout = timeout_given or (plan.suggested_timeout(best.hours) if p.work.modelled
                                       else None)
         if best.name == "kaggle":
-            if private:  # Kaggle cannot say whether a secret is attached, so only warn
-                print(f"note: {', '.join(private)} is private: the kernel needs the Kaggle "
+            if p.private:  # Kaggle cannot say whether a secret is attached, so only warn
+                print(f"note: {', '.join(p.private)} is private: the kernel needs the Kaggle "
                       "Secret HF_TOKEN attached (kernel page -> Add-ons -> Secrets)")
             return submit_kaggle(a, overrides)
         a.flavor = best.name
@@ -416,8 +465,10 @@ def auto(a: argparse.Namespace, overrides: list[str]) -> int:
             return 0
         except NoCredit:  # the API does not expose the balance, so this is how we learn it
             print("HF Jobs: pre-paid credit used up (402); re-planning without HF Jobs")
-            for o in hf:
+            for o in p.hf:
                 o.why_not = "no HF Jobs credit (402 Payment Required)"
+            ranked = plan.plan(p.work, [p.kaggle, *p.hf], a.time_value, p.deadline_h,
+                               p.timeout_h, p.need_disk, p.need_ram)
 
 
 def show_plan(ranked, a: argparse.Namespace, w, data_gb: float) -> None:
