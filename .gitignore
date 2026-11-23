@@ -25,3 +25,13 @@ wandb/
 *.ckpt
 *.pth
 *.pt
+
+# React / Node.js
+ui/node_modules/
+ui/dist/
+ui/.env.local
+ui/.env.*.local
+ui/*.log
+ui/npm-debug.log*
+ui/yarn-debug.log*
+ui/yarn-error.log*

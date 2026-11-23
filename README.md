@@ -38,5 +38,11 @@ image_size: ${data.image_size}
 ```
 Run: `uv run python -m src.train model=tiny_cnn +experiment=smoke`, or remotely `python scripts/submit.py hf model=tiny_cnn` / `python scripts/submit.py kaggle model=tiny_cnn`.
 
+## Dashboard
+`uv sync --extra web && cd ui && npm install && npm run build && cd ..`, then
+`uv run uvicorn dashboard.app:app --port 8000`: remaining Kaggle GPU hours and live HF flavor
+prices, a submit form over `scripts/submit.py`, live job state, and past runs with their
+results. See [`dashboard/README.md`](dashboard/README.md).
+
 ## Experiment 1
 Fusion mechanisms under sensor degradation: plan, implementation notes and deviations log in [`docs/experiments/`](docs/experiments/exp1-implementation.md).

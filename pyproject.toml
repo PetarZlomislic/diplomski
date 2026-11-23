@@ -32,6 +32,12 @@ dev = [
 logging = [
     "wandb==0.30.0",
 ]
+# The dashboard/ package. Not in the core deps: bootstrap.py installs the project on every
+# Kaggle kernel and HF Job, and a training run must not pull a web server it never imports.
+web = [
+    "fastapi==0.115.0",
+    "uvicorn[standard]==0.32.0",   # [standard] brings the websockets protocol impl
+]
 
 [tool.ruff]
 line-length = 100
