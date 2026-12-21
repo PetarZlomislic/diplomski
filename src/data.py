@@ -96,7 +96,7 @@ class BaseDataModule(L.LightningDataModule):
 class _DictTensorDataset(Dataset):
     def __init__(self, tensors: dict[str, Tensor]):
         self.tensors = tensors
-        self.n = next(iter(tensors.values())).shape[0]
+        self.n = len(next(iter(tensors.values())))
 
     def __len__(self) -> int:
         return self.n
@@ -122,6 +122,7 @@ class DummyDataModule(BaseDataModule):
         tensors = {m: torch.randn(n, c, self.image_size, self.image_size, generator=g)
                    for m, c in self.in_channels.items()}
         tensors["label"] = torch.randint(0, 2, (n, self.num_classes), generator=g).float()
+        tensors["patch_id"] = [f"DUMMY_{offset}_{i}" for i in range(n)]
         if shifts and "sar" in tensors:
             for k in self.temporal_steps:
                 tensors[f"sar_shift_{k}"] = tensors["sar"].roll(k, dims=0)
@@ -148,7 +149,13 @@ def load_manifest(data_uri: str) -> dict[str, Any]:
             return json.load(f)
     if "://" in base:
         raise ValueError(f"cannot read the manifest from {base}; set data.band_stats instead")
-    return json.loads((Path(base) / "manifest.json").read_text())
+    path = Path(base) / "manifest.json"
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"no manifest at {path}. A relative data_uri is resolved against the runtime's "
+            f"data root (src/env.py); check that the tier was prepared there with "
+            f"src.prepare_data, or pass an absolute data_uri.")
+    return json.loads(path.read_text())
 
 
 def _to_tensors(sample: dict[str, Any]) -> dict[str, Any]:

@@ -109,3 +109,12 @@ def test_push_tier_uses_the_pinned_hub_api(tmp_path: Path, monkeypatch) -> None:
     assert [n for n, _ in calls] == ["create_repo", "upload_folder", "upload_folder",
                                      "upload_file"]
     assert [k.get("path_in_repo") for n, k in calls[1:]] == ["test", "train", "manifest.json"]
+
+
+def test_load_manifest_missing_names_the_path(tmp_path) -> None:
+    import pytest
+
+    from src.data import load_manifest
+
+    with pytest.raises(FileNotFoundError, match="reben-sweep.*manifest.json|manifest.json"):
+        load_manifest(str(tmp_path / "reben-sweep"))

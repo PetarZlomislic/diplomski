@@ -104,7 +104,7 @@ function Facet({ degradation, points, colors, metric, yDomain, showBand, showY }
     <figure className="facet">
       <figcaption>
         {degradation}
-        <span className="muted"> · {degradation === 'temporal' ? 'grid steps' : 'severity'}</span>
+        <span className="muted"> · {degradation === 'cross_modal_conflict' ? 'grid steps' : 'severity'}</span>
       </figcaption>
       <div className="facet-plot">
         <svg

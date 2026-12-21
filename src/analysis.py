@@ -32,7 +32,7 @@ from src.evaluate import FIELDNAMES, RESULTS_DIR  # noqa: E402
 CONFIGS = ("opt", "sar", "early", "late", "gate_global", "gate_spatial")
 FUSION = ("early", "late", "gate_global", "gate_spatial")
 GATES = ("gate_global", "gate_spatial")
-DEGRADATIONS = ("cloud", "speckle", "drop_optical", "drop_sar", "temporal")
+DEGRADATIONS = ("cloud", "speckle", "drop_optical", "drop_sar", "cross_modal_conflict")
 OPTICAL_DEGRADATIONS = ("cloud", "drop_optical")
 H5_RHO = 0.8
 METRIC = "f1_macro"
@@ -267,17 +267,17 @@ def hypotheses(runs: pd.DataFrame) -> pd.DataFrame:
             "; ".join(f"{d} rho={r:.2f}" for d, r in rhos.items()),
             "capacity confound: parameter-match or claim on AUDC_rel only" if rejected else "")
 
-    # H6 temporal misalignment is unresponsive to gating.
-    if "temporal" in degs and "early" in models and set(GATES) & models:
-        early = _vals(runs, "early", "temporal", "AUDC_rel")
-        b = {g: beats(_vals(runs, g, "temporal", "AUDC_rel"), early)
+    # H6 cross-modal conflict is unresponsive to gating.
+    if "cross_modal_conflict" in degs and "early" in models and set(GATES) & models:
+        early = _vals(runs, "early", "cross_modal_conflict", "AUDC_rel")
+        b = {g: beats(_vals(runs, g, "cross_modal_conflict", "AUDC_rel"), early)
              for g in GATES if g in models}
         verdict = _verdict(all(x is False for x in b.values()),
                            any(x is True for x in b.values()),
                            any(x is None for x in b.values()))
-        add("H6", "AUDC_rel under temporal", verdict,
+        add("H6", "AUDC_rel under cross_modal_conflict", verdict,
             "; ".join([_fmt("early", early)] + [
-                _fmt(g, _vals(runs, g, "temporal", "AUDC_rel")) for g in b]),
+                _fmt(g, _vals(runs, g, "cross_modal_conflict", "AUDC_rel")) for g in b]),
             "assume a broken simulation first" if verdict == "rejected" else "")
     return pd.DataFrame(out, columns=["hypothesis", "scope", "verdict", "evidence", "action"])
 
@@ -371,7 +371,7 @@ def plot_panels(cv: pd.DataFrame, col: str, ylabel: str, title: str, path: Path,
         ax.set_xticks(sev)
         ax.set_xlim(min(sev), max(sev) + (max(sev) - min(sev) or 1) * 0.35)
         ax.set_title(deg, color=INK, loc="left", fontsize=10)
-        ax.set_xlabel("severity" if deg != "temporal" else "grid steps", color=INK_MUTED,
+        ax.set_xlabel("severity" if deg != "cross_modal_conflict" else "grid steps", color=INK_MUTED,
                       fontsize=8)
         _style(ax)
     axes[0][0].set_ylabel(ylabel, color=INK_MUTED)

@@ -32,10 +32,10 @@ from omegaconf import OmegaConf
 from src.analysis import DEGRADATIONS, load_results
 from src.evaluate import CONFIG_DIR, RUN_CONFIG, degraded_batches
 
-MAX_SEVERITY = {"cloud": 1.0, "speckle": 1.0, "drop_optical": 1.0, "drop_sar": 1.0,
-                "temporal": 1}
+MAX_SEVERITY = {"cloud": 1.0, "speckle": 7, "drop_optical": 1.0, "drop_sar": 1.0,
+                "cross_modal_conflict": 1}
 # config -> degradations that must not move it (they act on a modality it does not use)
-MUST_NOT_MOVE = {"opt": ("speckle", "drop_sar", "temporal"),
+MUST_NOT_MOVE = {"opt": ("speckle", "drop_sar", "cross_modal_conflict"),
                  "sar": ("cloud", "drop_optical")}
 
 

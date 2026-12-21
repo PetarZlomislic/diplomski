@@ -2,17 +2,20 @@
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 from hydra.utils import instantiate
 
 from src.degradations import (
     CloudOcclusion,
+    GaussianNoise,
     ModalityDropout,
     Speckle,
-    TemporalMisalignment,
+    CrossModalConflict,
     cloud_mask,
     looks,
+    token_cloud_fraction,
 )
 from tests.conftest import compose_cfg
 
@@ -132,14 +135,14 @@ def test_speckle_uses_band_std_in_standardised_space() -> None:
     assert torch.allclose(a[:, 0] * 4.0, raw[:, 0]) and torch.allclose(a[:, 1] * 2.0, raw[:, 1])
 
 
-def test_dropout_and_temporal() -> None:
+def test_dropout_and_cross_modal_conflict() -> None:
     b = _batch()
     assert ModalityDropout("sar")(b, 1.0, torch.Generator())["sar"] is None
-    out = TemporalMisalignment()(b, 2, torch.Generator())
+    out = CrossModalConflict()(b, 2, torch.Generator())
     assert torch.equal(out["sar"], b["sar_shift_2"]) and torch.equal(out["optical"],
                                                                       b["optical"])
     with pytest.raises(KeyError, match="sar_shift_4"):
-        TemporalMisalignment()(b, 4, torch.Generator())
+        CrossModalConflict()(b, 4, torch.Generator())
 
 
 # ------------------------------------------------------------------ data preparation
@@ -219,8 +222,8 @@ def pilot(tmp_path_factory: pytest.TempPathFactory) -> Path:
     from src.train import run
 
     root = tmp_path_factory.mktemp("pilot")
-    grids = {"cloud": [0.5, 1.0], "speckle": [0.5, 1.0], "drop_optical": [1.0],
-             "drop_sar": [1.0], "temporal": [1, 2]}
+    grids = {"cloud": [0.5, 1.0], "speckle": [3, 6], "drop_optical": [1.0],
+             "drop_sar": [1.0], "cross_modal_conflict": [1, 2]}
     for arm in ("opt", "sar", "gate_spatial"):
         cfg = compose_cfg(f"model={arm}", "+experiment=smoke", "data.num_classes=19",
                           "data.n_samples=40", "model.encoder.width=8",
@@ -296,7 +299,7 @@ def test_preflight_identity_compares_prepared_batches() -> None:
     import pandas as pd
 
     empty = pd.DataFrame(columns=["run_id", "degradation", "severity", "f1_macro"])
-    status, detail = check_identity(dm, ["cloud", "speckle", "temporal"], 2, empty)
+    status, detail = check_identity(dm, ["cloud", "speckle", "cross_modal_conflict"], 2, empty)
     assert status == "PASS", detail
 
 
@@ -309,7 +312,7 @@ def test_exp1_run_trains_and_sweeps_every_model(tmp_path: Path) -> None:
     assert status == 0
     df = load_results(tmp_path)
     assert set(df["model"]) == {"dummy", "dummy_wide"}
-    assert {"none", "cloud", "speckle", "drop_optical", "drop_sar", "temporal"} <= set(
+    assert {"none", "cloud", "speckle", "drop_optical", "drop_sar", "cross_modal_conflict"} <= set(
         df["degradation"])
 
 
@@ -320,3 +323,130 @@ def test_exp1_run_continues_after_a_failed_arm(tmp_path: Path) -> None:
                    f"train=[+experiment=smoke,output_dir={tmp_path.as_posix()}]"])
     assert status == 1
     assert len(list(tmp_path.glob("*/checkpoints/best.ckpt"))) == 1
+
+
+# --- Stage 0: speckle physics and level grid (B1/B2), per-token cloud truth (B3) ---
+
+LEVELS = [float("inf"), 64, 32, 16, 8, 4, 2, 1]
+
+
+def test_speckle_levels_index_looks_and_zero_is_identity() -> None:
+    assert [looks(k, 1.0, tuple(LEVELS)) for k in range(8)] == LEVELS
+    x = {"sar": torch.randn(2, 2, 16, 16)}
+    sp = Speckle(levels=LEVELS)
+    assert torch.equal(sp(x, 0, torch.Generator())["sar"], x["sar"])
+    with pytest.raises(ValueError):
+        sp(x, 8, torch.Generator())
+    with pytest.raises(ValueError):
+        sp(x, 1.5, torch.Generator())
+
+
+@pytest.mark.parametrize("level", [1, 3, 5, 7])
+def test_speckle_db_is_log_of_gamma_known_case(level: int) -> None:
+    """In dB the noise is 10 log10(Gamma(L, 1/L)): linear mean 1, linear variance 1/L, and
+    dB mean 10/ln10 * (digamma(L) - ln L) (exact for the log-gamma)."""
+    L = LEVELS[level]
+    x = {"sar": torch.zeros(16, 2, 64, 64)}
+    out = Speckle(scale="db", levels=LEVELS)(x, level, torch.Generator().manual_seed(1))["sar"]
+    lin = (10 ** (out.double() / 10))
+    assert lin.mean().item() == pytest.approx(1.0, abs=0.02)
+    assert lin.var().item() == pytest.approx(1 / L, rel=0.05)
+    expected_db_mean = 10 / np.log(10) * (torch.special.digamma(torch.tensor(float(L))).item() - np.log(L))
+    assert out.double().mean().item() == pytest.approx(expected_db_mean, abs=0.02)
+
+
+def test_speckle_noise_grows_monotonically_with_level() -> None:
+    x = {"sar": torch.zeros(8, 2, 32, 32)}
+    sp = Speckle(levels=LEVELS)
+    std = [sp(x, k, torch.Generator().manual_seed(0))["sar"].std().item() for k in range(8)]
+    assert std[0] == 0.0 and all(a < b for a, b in zip(std, std[1:]))
+
+
+def test_token_cloud_fraction_left_half_is_exact() -> None:
+    mask = torch.zeros(1, 128, 128, dtype=torch.bool)
+    mask[:, :, :64] = True  # left half clouded
+    f = token_cloud_fraction(mask, 16).view(8, 8)
+    assert (f[:, :4] == 1).all() and (f[:, 4:] == 0).all()
+    mask[:, :, :72] = True  # boundary cuts through tokens in column 4
+    f = token_cloud_fraction(mask, 16).view(8, 8)
+    assert f[:, 4].tolist() == [0.5] * 8
+
+
+def test_cloud_records_mask_consistent_with_token_fraction() -> None:
+    cl = CloudOcclusion()
+    x = {"optical": torch.ones(4, 12, 128, 128)}
+    out = cl(x, 0.5, torch.Generator().manual_seed(0))["optical"]
+    f = token_cloud_fraction(cl.last_mask, 16)
+    assert f.shape == (4, 64)
+    assert f.mean(1).tolist() == pytest.approx([0.5] * 4, abs=1e-6)
+    assert ((out == 0).all(1) == cl.last_mask).all()
+
+
+def test_cloud_median_blob_spans_at_least_two_tokens() -> None:
+    """Default octaves (2, 4, 8) at 128 px: the median clouded token must sit in a blob of
+    >= 2 tokens (checked on the token grid at 30% coverage)."""
+    def blob_sizes(tok: np.ndarray) -> list[int]:  # 4-connected components, per clouded token
+        seen, out = np.zeros_like(tok, dtype=bool), []
+        for i, j in zip(*np.nonzero(tok)):
+            if seen[i, j]:
+                continue
+            stack, size = [(i, j)], 0
+            seen[i, j] = True
+            while stack:
+                a, b = stack.pop()
+                size += 1
+                for c, d in ((a + 1, b), (a - 1, b), (a, b + 1), (a, b - 1)):
+                    if 0 <= c < 8 and 0 <= d < 8 and tok[c, d] and not seen[c, d]:
+                        seen[c, d] = True
+                        stack.append((c, d))
+            out += [size] * size
+        return out
+
+    m = cloud_mask(64, 128, 128, 0.3, torch.Generator().manual_seed(0))
+    sizes = []
+    for mi in m:
+        sizes += blob_sizes((token_cloud_fraction(mi[None], 16).view(8, 8) >= 0.5).numpy())
+    assert float(np.median(sizes)) >= 2
+
+
+# --- Stage 0 B4: degradations seeded per (sample, severity) ---
+
+def _ids_batch(n: int, start: int = 0) -> dict:
+    g = torch.Generator().manual_seed(7)
+    full_o = torch.randn(40, 12, 32, 32, generator=g)
+    full_s = torch.randn(40, 2, 32, 32, generator=g)
+    sl = slice(start, start + n)
+    return {"optical": full_o[sl], "sar": full_s[sl],
+            "patch_id": [f"T_{i}" for i in range(40)][sl]}
+
+
+@pytest.mark.parametrize("make,sev", [
+    (lambda: CloudOcclusion(), 0.4), (lambda: Speckle(levels=LEVELS, modality="sar"), 4),
+    (lambda: GaussianNoise("optical"), 0.5)])
+def test_degradation_is_independent_of_batch_composition(make, sev) -> None:
+    """Sample i gets the same corruption alone, in a batch of 40, or in another position."""
+    key = "sar" if isinstance(make(), Speckle) else "optical"
+    g = torch.Generator().manual_seed(123)
+    whole = make()(_ids_batch(40), sev, g)
+    for i in (0, 5, 39):
+        one = make()(_ids_batch(1, i), sev, torch.Generator().manual_seed(123))
+        assert torch.equal(one[key][0], whole[key][i])
+    shuffled = make()(_ids_batch(10, 20), sev, torch.Generator().manual_seed(123))
+    assert torch.equal(shuffled[key], whole[key][20:30])
+    assert whole["patch_id"] == _ids_batch(40)["patch_id"]
+
+
+def test_degradation_depends_on_seed_severity_and_sample() -> None:
+    b = _ids_batch(8)
+    a = CloudOcclusion()(b, 0.4, torch.Generator().manual_seed(1))["optical"]
+    assert not torch.equal(a, CloudOcclusion()(b, 0.4, torch.Generator().manual_seed(2))["optical"])
+    assert not torch.equal(a, CloudOcclusion()(b, 0.41, torch.Generator().manual_seed(1))["optical"])
+    masks = (a == 0).all(1)
+    assert not torch.equal(masks[0], masks[1])  # different samples, different clouds
+
+
+def test_cloud_ground_truth_mask_covers_the_whole_batch() -> None:
+    cl = CloudOcclusion()
+    out = cl(_ids_batch(12), 0.5, torch.Generator().manual_seed(0))["optical"]
+    assert cl.last_mask.shape == (12, 32, 32)
+    assert ((out == 0).all(1) == cl.last_mask).all()

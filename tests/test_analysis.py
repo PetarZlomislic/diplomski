@@ -9,7 +9,7 @@ from src.analysis import analyse, beats, curves, hypotheses, per_run, separable
 from src.evaluate import ResultsRow, append_rows
 
 GRIDS = {"cloud": [0.25, 0.5, 0.75, 1.0], "speckle": [0.25, 0.5, 0.75, 1.0],
-         "drop_optical": [1.0], "drop_sar": [1.0], "temporal": [1, 2, 4, 8]}
+         "drop_optical": [1.0], "drop_sar": [1.0], "cross_modal_conflict": [1, 2, 4, 8]}
 CLEAN = {"opt": 0.70, "sar": 0.45, "early": 0.70, "late": 0.70,
          "gate_global": 0.70, "gate_spatial": 0.70}
 PARAMS = {"opt": 21, "sar": 21, "early": 40, "late": 11, "gate_global": 30, "gate_spatial": 12}
@@ -23,7 +23,7 @@ SLOPE = {
                      "gate_spatial": .7},
     "drop_sar": {"opt": 1, "sar": .2, "early": .9, "late": .95, "gate_global": .96,
                  "gate_spatial": .96},
-    "temporal": {"opt": 1, "sar": .6, "early": .85, "late": .86, "gate_global": .85,
+    "cross_modal_conflict": {"opt": 1, "sar": .6, "early": .85, "late": .86, "gate_global": .85,
                  "gate_spatial": .85},
 }
 
@@ -93,7 +93,7 @@ def test_h4_uniform_win_and_h6_gate_advantage_are_rejections() -> None:
     slope["speckle"]["gate_spatial"] = 0.99
     slope["drop_optical"]["gate_spatial"] = 0.8
     slope["drop_sar"]["gate_spatial"] = 0.99
-    slope["temporal"]["gate_spatial"] = 0.99
+    slope["cross_modal_conflict"]["gate_spatial"] = 0.99
     v = _verdicts(_runs(_rows(slope=slope)))
     assert v["H4"] == ["rejected"] and v["H6"] == ["rejected"]
 

@@ -4,6 +4,8 @@ A degradation maps (batch, severity, generator) -> batch. `generator` is separat
 training seed, so a given severity produces identical corruption regardless of which model
 or training seed is being evaluated. severity=0.0 is an exact identity.
 """
+import hashlib
+
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -12,17 +14,53 @@ from torch import Tensor
 Batch = dict[str, Tensor | None]
 
 
+def sample_seed(base_seed: int, patch_id: str, severity: float) -> int:
+    """Stable 63-bit seed for one (sample, severity): independent of batch size, batch
+    order, the model and the training seed. Python's hash() is salted, so use blake2b."""
+    h = hashlib.blake2b(f"{base_seed}|{patch_id}|{float(severity)!r}".encode(), digest_size=8)
+    return int.from_bytes(h.digest(), "little") >> 1
+
+
+def _row(batch: Batch, i: int) -> Batch:
+    return {k: (v[i:i + 1] if isinstance(v, Tensor) else [v[i]] if isinstance(v, list) else v)
+            for k, v in batch.items()}
+
+
 class Degradation:
     """The identity, and the base of every degradation that acts on ONE `modality`:
     subclasses implement `apply`, which only runs for severity > 0 on a present modality."""
 
     modality: str | None = None
+    stochastic = True  # False: draws no random numbers, so per-sample seeding is skipped
 
     def bind(self, datamodule) -> None:
         """Called once with the evaluation datamodule before any batch, for degradations
         that need dataset facts (e.g. `band_stats` to work in physical units)."""
 
     def __call__(self, batch: Batch, severity: float, generator: torch.Generator) -> Batch:
+        """With `patch_id` in the batch, every sample is corrupted from its own generator
+        seeded by (generator.initial_seed(), patch_id, severity), so any two arms, batch sizes
+        or orders see byte-identical degraded inputs. Without ids the batch generator is used."""
+        ids = batch.get("patch_id")
+        if (self.stochastic and severity != 0.0 and isinstance(ids, list)
+                and batch.get(self.modality) is not None):
+            return self._per_sample(batch, severity, generator.initial_seed(), ids)
+        return self._apply_batch(batch, severity, generator)
+
+    def _per_sample(self, batch: Batch, severity: float, base_seed: int, ids: list) -> Batch:
+        rows, masks = [], []
+        for i, pid in enumerate(ids):
+            g = torch.Generator().manual_seed(sample_seed(base_seed, str(pid), severity))
+            rows.append(self._apply_batch(_row(batch, i), severity, g))
+            if getattr(self, "last_mask", None) is not None:
+                masks.append(self.last_mask)
+        if masks:
+            self.last_mask = torch.cat(masks)  # ground truth for the whole batch
+        return {k: (torch.cat([r[k] for r in rows]) if isinstance(rows[0][k], Tensor)
+                    else [r[k][0] for r in rows] if isinstance(rows[0][k], list) else rows[0][k])
+                for k in rows[0]}
+
+    def _apply_batch(self, batch: Batch, severity: float, generator: torch.Generator) -> Batch:
         out = dict(batch)
         if severity != 0.0 and out.get(self.modality) is not None:
             out[self.modality] = self.apply(out[self.modality], severity, generator, batch)
@@ -47,6 +85,8 @@ class GaussianNoise(Degradation):
 class ModalityDropout(Degradation):
     """Total sensor failure: any severity > 0 removes `modality` (it becomes None).
     Binary, so evaluate it at severities [0, 1]."""
+
+    stochastic = False
 
     def __init__(self, modality: str):
         self.modality = modality
@@ -77,6 +117,15 @@ def cloud_mask(n: int, h: int, w: int, fraction: float, generator: torch.Generat
     return torch.zeros_like(flat, dtype=torch.bool).scatter_(1, idx, True).view(n, h, w)
 
 
+def token_cloud_fraction(mask: Tensor, patch: int = 16) -> Tensor:
+    """(n, h, w) boolean pixel mask -> (n, h/patch * w/patch) occluded fraction per ViT token,
+    in row-major token order (64 tokens for 128 px at patch 16). 0 = clear, 1 = fully clouded."""
+    n, h, w = mask.shape
+    if h % patch or w % patch:
+        raise ValueError(f"{h}x{w} mask is not divisible into {patch}px tokens")
+    return F.avg_pool2d(mask.float().unsqueeze(1), patch).flatten(1)
+
+
 class CloudOcclusion(Degradation):
     """Synthetic cloud: severity = exact fraction of each patch occluded. Inside the mask
     every band of `modality` is replaced by `fill` (0.0 = the training-set band mean after
@@ -87,14 +136,27 @@ class CloudOcclusion(Degradation):
                  octaves: tuple[int, ...] = (2, 4, 8), persistence: float = 0.5):
         self.modality, self.fill = modality, fill
         self.octaves, self.persistence = tuple(octaves), persistence
+        self.last_mask: Tensor | None = None  # (n, h, w) bool of the most recent batch
 
     def apply(self, x, severity, generator, batch):
         n, _, h, w = x.shape
         mask = cloud_mask(n, h, w, severity, generator, self.octaves, self.persistence)
+        self.last_mask = mask  # ground truth for per-token logging (token_cloud_fraction)
         return x.masked_fill(mask.to(x.device).unsqueeze(1), self.fill)
 
 
-def looks(severity: float, looks_min: float) -> float:
+def looks(severity: float, looks_min: float, levels: tuple[float, ...] | None = None) -> float:
+    """With `levels` (Stage 0 grid, e.g. inf, 64, ..., 1) severity is the integer index of the
+    level and the result is its number of looks. Without it, the legacy linear-in-1/L mapping
+    below is used."""
+    if levels is not None:
+        if int(severity) != severity or not 0 <= severity < len(levels):
+            raise ValueError(f"speckle severity must be an index into {levels}, got {severity}")
+        return float(levels[int(severity)])
+    return _legacy_looks(severity, looks_min)
+
+
+def _legacy_looks(severity: float, looks_min: float) -> float:
     """Severity -> equivalent number of looks L. Speckle intensity variance is 1/L, and it is
     made linear in severity: 1/L = severity / looks_min. With looks_min=1 the grid
     {.25, .5, .75, 1} is L = {4, 2, 1.33, 1}; severity 1 is single-look speckle."""
@@ -112,10 +174,12 @@ class Speckle(Degradation):
     adds to whatever speckle the product already has.
     """
 
-    def __init__(self, modality: str = "sar", scale: str = "db", looks_min: float = 1.0):
+    def __init__(self, modality: str = "sar", scale: str = "db", looks_min: float = 1.0,
+                 levels: list[float] | None = None):
         if scale not in ("db", "linear"):
             raise ValueError(f"scale must be 'db' or 'linear', not {scale!r}")
         self.modality, self.scale, self.looks_min = modality, scale, looks_min
+        self.levels = tuple(float(v) for v in levels) if levels is not None else None
         self.mean: Tensor | None = None
         self.std: Tensor | None = None
 
@@ -126,7 +190,7 @@ class Speckle(Degradation):
             self.std = torch.tensor(stats["std"], dtype=torch.float32).view(-1, 1, 1)
 
     def apply(self, x, severity, generator, batch):
-        L = looks(severity, self.looks_min)
+        L = looks(severity, self.looks_min, self.levels)
         # torch has no seeded gamma sampler: derive a numpy one from the torch generator.
         seed = int(torch.randint(0, 2**62, (1,), generator=generator))
         n = torch.from_numpy(np.random.default_rng(seed).gamma(L, 1.0 / L, tuple(x.shape)))
@@ -139,7 +203,7 @@ class Speckle(Degradation):
         return ((x * std + mean) * n - mean) / std
 
 
-class TemporalMisalignment(Degradation):
+class CrossModalConflict(Degradation):
     """Replaces `modality` with a non-corresponding patch `severity` steps away.
 
     reBEN has one S1/S2 pair per patch, so a step is a SPATIAL offset (pre-analysis §7.6
@@ -149,13 +213,15 @@ class TemporalMisalignment(Degradation):
     full source, not the subsampled tier. Severity must be one of the prepared steps.
     """
 
+    stochastic = False
+
     def __init__(self, modality: str = "sar"):
         self.modality = modality
 
     def apply(self, x, severity, generator, batch):
         step = int(severity)
         if step != severity:
-            raise ValueError(f"temporal severity must be an integer step, got {severity}")
+            raise ValueError(f"cross_modal_conflict severity must be an integer step, got {severity}")
         key = f"{self.modality}_shift_{step}"
         if key not in batch:
             have = sorted(k for k in batch if k.startswith(f"{self.modality}_shift_"))
