@@ -26,6 +26,7 @@ grids:
     drop_optical: [1.0]
     drop_sar: [1.0]
     cross_modal_conflict: [1, 2, 4, 8]
+    zero_optical: [1.0]      # E3 SAR-pathway probe
 
 obs:
   heartbeat_s: 30

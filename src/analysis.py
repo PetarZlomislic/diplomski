@@ -11,8 +11,12 @@ AUDC, AUDC_rel, cost), Table 2 (hypothesis verdicts), ordering disagreements, Fi
 
 Conventions, fixed before any result (see the plan's deviations log):
   * F1(0) for every degradation is the run's clean `none` row; a sweep need not include 0.
-  * R(s) = F1(s) / F1(0) per run; AUDC = mean_s F1(s), AUDC_rel = mean_s R(s), over the
-    grid INCLUDING s = 0, computed per run and then summarised over seeds.
+  * R(s) = F1(s) / F1(0) per run; AUDC = trapezoid area of F1 over severity scaled to [0, 1]
+    (s / max s of that degradation's grid), AUDC_rel the same for R, over the grid INCLUDING
+    s = 0, computed per run and then summarised over seeds. (Before 2026-12-22 these were
+    plain means over the grid points, which weights an unevenly spaced grid wrongly.)
+  * Regimes: a run trained with `train_aug` probabilities > 0 is R1, otherwise R0. Every
+    table is computed within one regime; H8 compares them.
   * "Exceeds the seed spread" = the two configs' seed ranges do not overlap
     (min of one > max of the other). With fewer than 2 seeds a verdict is "inconclusive".
   * H5 "correlates" = |Spearman rho| >= 0.8 between params and mean AUDC across configs.
@@ -27,14 +31,16 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
-from src.evaluate import FIELDNAMES, RESULTS_DIR  # noqa: E402
+from src.evaluate import FIELDNAMES, RESULTS_DIR, RUN_CONFIG  # noqa: E402
 
 CONFIGS = ("opt", "sar", "early", "late", "gate_global", "gate_spatial")
 FUSION = ("early", "late", "gate_global", "gate_spatial")
 GATES = ("gate_global", "gate_spatial")
-DEGRADATIONS = ("cloud", "speckle", "drop_optical", "drop_sar", "cross_modal_conflict")
+DEGRADATIONS = ("cloud", "speckle", "drop_optical", "drop_sar", "cross_modal_conflict",
+                "zero_optical")
 OPTICAL_DEGRADATIONS = ("cloud", "drop_optical")
 H5_RHO = 0.8
+CLOUD_TRAINED_MAX = 0.5   # R1 trains on cloud up to this fraction; above is held out
 METRIC = "f1_macro"
 METRICS = ["f1_macro", "f1_micro", "accuracy", "map_macro"]
 # Validated categorical palette (light surface), assigned in fixed order, never cycled.
@@ -49,10 +55,24 @@ def load_results(root: Path) -> pd.DataFrame:
         raise FileNotFoundError(f"no results/*.csv under {root}")
     df = pd.concat([pd.read_csv(f) for f in files], ignore_index=True)
     df = df.reindex(columns=FIELDNAMES)  # files from before a column was added: NaN
+    df["regime"] = df["run_id"].map({f.parent.parent.name: _regime(f.parent.parent) for f in files})
     # Re-evaluating the same checkpoint supersedes earlier rows instead of double-counting.
     key = ["run_id", "degradation", "severity", "ckpt_kind", "threshold"]
     df = df.sort_values("timestamp").drop_duplicates(key, keep="last")
     return df.sort_values(["model", "degradation", "severity"], ignore_index=True)
+
+
+def _regime(run_dir: Path) -> str:
+    """R1 if the run trained with degradation augmentation, else R0 (also for runs that
+    predate the `train_aug` config group)."""
+    try:
+        from omegaconf import OmegaConf
+
+        t = OmegaConf.load(run_dir / RUN_CONFIG).cfg.get("train_aug") or {}
+        on = sum(float(t.get(k, 0) or 0) for k in ("p_cloud", "p_drop_optical", "p_drop_sar"))
+        return "R1" if on > 0 else "R0"
+    except Exception:
+        return "R0"
 
 
 def model_colors(models: list[str]) -> dict[str, str]:
@@ -93,14 +113,45 @@ def curves(df: pd.DataFrame, metric: str = METRIC) -> pd.DataFrame:
 def per_run(df: pd.DataFrame, cv: pd.DataFrame, metric: str = METRIC) -> pd.DataFrame:
     """(run, degradation) -> clean, AUDC, AUDC_rel, n_severities. Every run also gets a
     degradation="none" row (AUDC = clean, AUDC_rel = 1), so clean-only runs count too."""
-    g = cv.groupby(["run_id", "model", "seed", "degradation"], as_index=False)
-    swept = g.agg(clean=("clean", "first"), AUDC=("F1", "mean"), AUDC_rel=("R", "mean"),
-                  n_severities=("severity", "nunique"))
+    rows = []
+    for (rid, model, seed, deg), g in cv.groupby(["run_id", "model", "seed", "degradation"]):
+        g = g.sort_values("severity")
+        x = g["severity"].to_numpy(dtype=float)
+        rows.append({"run_id": rid, "model": model, "seed": seed, "degradation": deg,
+                     "clean": g["clean"].iloc[0], "AUDC": audc(x, g["F1"].to_numpy()),
+                     "AUDC_rel": audc(x, g["R"].to_numpy()), "n_severities": len(x),
+                     "held_out_F1": _held_out(deg, x, g["F1"].to_numpy())})
+    swept = pd.DataFrame(rows, columns=["run_id", "model", "seed", "degradation", "clean",
+                                        "AUDC", "AUDC_rel", "n_severities", "held_out_F1"])
     meta = df.drop_duplicates("run_id", keep="last").set_index("run_id")[["model", "seed"]]
     clean = clean_scores(df, metric).rename("clean").to_frame().join(meta).reset_index()
     clean = clean.assign(degradation="none", AUDC=clean["clean"], AUDC_rel=1.0,
-                         n_severities=1)
+                         n_severities=1, held_out_F1=np.nan)
     return pd.concat([clean[swept.columns], swept], ignore_index=True)
+
+
+def audc(severity: np.ndarray, y: np.ndarray) -> float:
+    """Trapezoid area under y(severity) with severity scaled to [0, 1] (divided by the grid's
+    maximum), so grids of different length and spacing are comparable. One point: its value."""
+    severity = np.asarray(severity, dtype=float)
+    y = np.asarray(y, dtype=float)
+    top = severity.max() if len(severity) else 0.0
+    if len(severity) < 2 or top <= 0:
+        return float(y[0]) if len(y) else float("nan")
+    x = severity / top
+    return float(np.sum((x[1:] - x[:-1]) * (y[1:] + y[:-1]) / 2))
+
+
+def _held_out(deg: str, severity: np.ndarray, y: np.ndarray) -> float:
+    """Mean F1 over the part of the grid R1 never trained on: cloud above CLOUD_TRAINED_MAX,
+    all of speckle and cross_modal_conflict; NaN for the types R1 trains on."""
+    if deg == "cloud":
+        m = severity > CLOUD_TRAINED_MAX
+        return float(np.mean(y[m])) if m.any() else float("nan")
+    if deg in ("speckle", "cross_modal_conflict"):
+        m = severity > 0
+        return float(np.mean(y[m])) if m.any() else float("nan")
+    return float("nan")
 
 
 # ---------------------------------------------------------------- Table 1
@@ -135,6 +186,8 @@ def orderings(t1: pd.DataFrame) -> pd.DataFrame:
     reported finding (§3), not something to resolve."""
     rows = []
     for deg, g in t1.groupby("degradation"):
+        if deg == "none":  # AUDC_rel is 1 for everyone there: its "order" is just ties
+            continue
         a = g.sort_values("AUDC_mean", ascending=False)["model"].tolist()
         r = g.sort_values("AUDC_rel_mean", ascending=False)["model"].tolist()
         rows.append({"degradation": deg, "order_AUDC": " > ".join(a),
@@ -176,81 +229,73 @@ def _verdict(held: bool, rejected: bool, undecided: bool) -> str:
     return "held" if held else "inconclusive"
 
 
-def hypotheses(runs: pd.DataFrame) -> pd.DataFrame:
-    models = set(runs["model"])
-    degs = set(runs["degradation"])
+def _ci(v: np.ndarray) -> str:
+    return _fmt("", v).strip()
+
+
+def hypotheses(runs: pd.DataFrame, regime: str = "R0",
+               other: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Stage 2 hypotheses H1-H3, H5-H8 of docs/plan/final-work-plan.md for ONE regime's runs
+    (H4 needs the probe dumps, see `h4_probe`). `other` is the other regime's runs, for H8.
+    "Differ" = seed ranges disjoint; with fewer than 2 seeds on either side the verdict is
+    "inconclusive", never held or rejected."""
+    models, degs = set(runs["model"]), set(runs["degradation"])
+    fusion = [f for f in FUSION if f in models]
     out = []
 
     def add(h, scope, verdict, evidence, action=""):
-        out.append({"hypothesis": h, "scope": scope, "verdict": verdict,
+        out.append({"hypothesis": h, "regime": regime, "scope": scope, "verdict": verdict,
                     "evidence": evidence, "action": action})
 
-    # H1 optical dominance on clean data.
-    fusion = [f for f in FUSION if f in models]
+    def best(deg, col, pool):
+        """The pool member with the highest mean of `col` (and its values)."""
+        vals = {m: _vals(runs, m, deg, col) for m in pool if m in models}
+        vals = {m: v for m, v in vals.items() if len(v)}
+        if not vals:
+            return None, np.array([])
+        m = max(vals, key=lambda k: float(np.nanmean(vals[k])))
+        return m, vals[m]
+
+    # H1 clean: best fusion beats opt by >= 0.01 with disjoint ranges.
     if "opt" in models and fusion:
         opt = _vals(runs, "opt", None, "clean")
-        b = {f: beats(_vals(runs, f, None, "clean"), opt) for f in fusion}
-        verdict = _verdict(held=all(v is False for v in b.values()),
-                           rejected=any(v is True for v in b.values()),
-                           undecided=any(v is None for v in b.values()))
-        ev = "; ".join([_fmt("opt", opt)] + [_fmt(f, _vals(runs, f, None, "clean"))
-                                             for f in fusion])
-        add("H1", "clean macro-F1", verdict, ev,
-            "expected; fusion value must show under degradation" if verdict == "held" else "")
-
-    # H2 asymmetric degradation: drop under cloud > drop under speckle, per fusion config.
-    if {"cloud", "speckle"} <= degs and fusion:
-        held, rejected, undecided, ev = True, False, False, []
-        for f in fusion:
-            c = runs[(runs["model"] == f) & (runs["degradation"] == "cloud")].set_index("run_id")
-            s = runs[(runs["model"] == f) & (runs["degradation"] == "speckle")].set_index("run_id")
-            both = c.index.intersection(s.index)
-            diff = ((c.loc[both, "clean"] - c.loc[both, "AUDC"])
-                    - (s.loc[both, "clean"] - s.loc[both, "AUDC"])).to_numpy(dtype=float)
-            if len(diff) == 0:
-                continue
-            ev.append(_fmt(f"{f} drop(cloud)-drop(speckle)", diff))
-            rejected |= diff.mean() <= 0
-            undecided |= len(diff) < 2
-            held &= len(diff) >= 2 and diff.min() > 0
-        add("H2", "AUDC drop, cloud vs speckle", _verdict(held, rejected, undecided),
-            "; ".join(ev))
-
-    # H3 graceful-degradation ordering under optical degradation, on AUDC_rel.
-    if set(GATES) | {"late", "early"} <= models:
-        for deg in [d for d in OPTICAL_DEGRADATIONS if d in degs]:
-            v = {m: _vals(runs, m, deg, "AUDC_rel") for m in (*GATES, "late", "early")}
-            b = [beats(v[g], v["late"]) for g in GATES] + [beats(v["late"], v["early"])]
-            rejected = any(v["early"].mean() >= v[g].mean() for g in GATES)
-            verdict = _verdict(all(x is True for x in b), rejected, any(x is None for x in b))
-            add("H3", f"AUDC_rel under {deg}", verdict,
-                "; ".join(_fmt(m, x) for m, x in v.items()),
-                "gate not learning what is claimed" if rejected else "")
-
-    # H4 granularity x structure: spatial beats global under cloud only.
-    if set(GATES) <= models and "cloud" in degs:
-        others = [d for d in ("speckle", "drop_optical", "drop_sar") if d in degs]
-        w = {d: beats(_vals(runs, "gate_spatial", d, "AUDC_rel"),
-                      _vals(runs, "gate_global", d, "AUDC_rel")) for d in ["cloud", *others]}
-        ev = "; ".join(f"{d}: " + _fmt("spatial", _vals(runs, "gate_spatial", d, "AUDC_rel"))
-                       + " vs " + _fmt("global", _vals(runs, "gate_global", d, "AUDC_rel"))
-                       for d in w)
-        if any(x is None for x in w.values()):
-            verdict, action = "inconclusive", ""
-        elif w["cloud"] and not any(w[d] for d in others):
-            verdict, action = "held", "headline: carry gate_spatial to Ch. 5/6"
-        elif not w["cloud"]:
-            verdict, action = "rejected", "granularity does not help under cloud: negative result"
-        elif all(w[d] for d in others):
-            verdict = "rejected"
-            action = ("granularity helps uniformly (§4 rejection; §5 calls this partial). "
-                      "Gate arms are parameter-matched by construction")
+        f, fv = best(None, "clean", fusion)
+        win = beats(fv, opt)
+        if win is None:
+            verdict = "inconclusive"
         else:
-            verdict, action = "partial", "spatial also wins under: " + ", ".join(
-                d for d in others if w[d])
-        add("H4", "gate_spatial vs gate_global, AUDC_rel", verdict, ev, action)
+            verdict = "held" if win and fv.mean() - opt.mean() >= 0.01 else "rejected"
+        add("H1", "clean macro-F1: best fusion vs opt", verdict,
+            f"{_fmt(f, fv)}; {_fmt('opt', opt)}",
+            "pilot predicted rejection" if verdict == "rejected" else "")
 
-    # H5 architecture over capacity: params do not predict AUDC.
+    # H2 per degradation: best fusion AUDC above max(opt, sar).
+    if fusion and {"opt", "sar"} <= models:
+        for deg in [d for d in DEGRADATIONS if d in degs]:
+            f, fv = best(deg, "AUDC", fusion)
+            o, s_ = _vals(runs, "opt", deg, "AUDC"), _vals(runs, "sar", deg, "AUDC")
+            top = o if o.mean() >= s_.mean() else s_
+            win, rev = beats(fv, top), beats(top, fv)
+            verdict = ("inconclusive" if win is None
+                       else "held" if win else "rejected")
+            add("H2", f"AUDC under {deg}: best fusion vs best unimodal", verdict,
+                f"{_fmt(f, fv)}; {_fmt('opt', o)}; {_fmt('sar', s_)}",
+                "order reversed" if rev else "")
+
+    # H3 (R1 only) under cloud: input-conditioned gates beat the fixed late weights.
+    if regime == "R1" and "late" in models and set(GATES) & models and "cloud" in degs:
+        g, gv = best("cloud", "AUDC_rel", GATES)
+        late = _vals(runs, "late", "cloud", "AUDC_rel")
+        win = beats(gv, late)
+        add("H3", "AUDC_rel under cloud: best gate vs late",
+            "inconclusive" if win is None else "held" if win else "rejected",
+            f"{_fmt(g, gv)}; {_fmt('late', late)}",
+            "input-conditioned gating gives no advantage even with a training signal"
+            if win is False else "")
+    elif regime == "R0":
+        add("H3", "untestable under R0 by design", "n/a", "gates see no degraded data")
+
+    # H5 parameter count: |Spearman(params, AUDC)| across arms, any degradation.
     t = runs[runs["degradation"] != "none"].groupby(
         ["model", "degradation"], as_index=False)["AUDC"].mean()
     params = runs.attrs.get("params", {})
@@ -267,19 +312,101 @@ def hypotheses(runs: pd.DataFrame) -> pd.DataFrame:
             "; ".join(f"{d} rho={r:.2f}" for d, r in rhos.items()),
             "capacity confound: parameter-match or claim on AUDC_rel only" if rejected else "")
 
-    # H6 cross-modal conflict is unresponsive to gating.
-    if "cross_modal_conflict" in degs and "early" in models and set(GATES) & models:
-        early = _vals(runs, "early", "cross_modal_conflict", "AUDC_rel")
-        b = {g: beats(_vals(runs, g, "cross_modal_conflict", "AUDC_rel"), early)
-             for g in GATES if g in models}
-        verdict = _verdict(all(x is False for x in b.values()),
-                           any(x is True for x in b.values()),
-                           any(x is None for x in b.values()))
-        add("H6", "AUDC_rel under cross_modal_conflict", verdict,
-            "; ".join([_fmt("early", early)] + [
-                _fmt(g, _vals(runs, g, "cross_modal_conflict", "AUDC_rel")) for g in b]),
-            "assume a broken simulation first" if verdict == "rejected" else "")
-    return pd.DataFrame(out, columns=["hypothesis", "scope", "verdict", "evidence", "action"])
+    # H6 interaction: spatial > global under cloud, global >= spatial elsewhere.
+    if set(GATES) <= models and "cloud" in degs:
+        others = [d for d in ("speckle", "drop_optical", "drop_sar") if d in degs]
+        d = {x: (_vals(runs, "gate_spatial", x, "AUDC_rel"),
+                 _vals(runs, "gate_global", x, "AUDC_rel")) for x in ["cloud", *others]}
+        few = any(len(a) < 2 or len(b) < 2 for a, b in d.values())
+        signs = {x: (a.mean() > b.mean()) if x == "cloud" else (b.mean() >= a.mean())
+                 for x, (a, b) in d.items()}
+        sep = {x: (beats(a, b) if x == "cloud" else beats(b, a)) for x, (a, b) in d.items()}
+        if few:
+            verdict = "inconclusive"
+        elif not all(signs.values()):
+            verdict = "rejected"
+        elif all(sep.values()):
+            verdict = "held"
+        else:
+            verdict = "partially supported"
+        add("H6", "AUDC_rel: spatial>global under cloud and global>=spatial elsewhere",
+            verdict, "; ".join(f"{x}: " + _fmt("spatial", a) + " vs " + _fmt("global", b)
+                               for x, (a, b) in d.items()),
+            "headline: carry gate_spatial to Ch. 5/6" if verdict == "held" else "")
+
+    # H7 graceful fallback: every fusion arm >= SAR-only - 0.02 macro-F1 at drop_optical.
+    if "sar" in models and "drop_optical" in degs:
+        sar = _vals(runs, "sar", None, "clean")
+        for f in fusion:
+            fv = _f1_at_full(
+                runs, f, "drop_optical")
+            if len(fv) < 2 or len(sar) < 2:
+                verdict = "inconclusive"
+            else:
+                verdict = "held" if fv.mean() >= sar.mean() - 0.02 else "rejected"
+            add("H7", f"F1 at drop_optical vs SAR-only clean: {f}", verdict,
+                f"{_fmt(f, fv)}; {_fmt('sar', sar)}",
+                "interventions 1 then 2" if verdict == "rejected" and regime == "R1" else "")
+
+    # H8 out-of-type generalisation: R1 > R0 on a held-out type for gated arms.
+    if regime == "R1" and other is not None and len(other):
+        rows, any_win, all_lose, unknown = [], False, True, False
+        for g in [x for x in GATES if x in models and x in set(other["model"])]:
+            for deg in ("cloud", "speckle", "cross_modal_conflict"):
+                a = _vals(runs, g, deg, "held_out_F1")
+                b = _vals(other, g, deg, "held_out_F1")
+                a, b = a[~np.isnan(a)], b[~np.isnan(b)]
+                if not len(a) or not len(b):
+                    continue
+                w = beats(a, b)
+                unknown |= w is None
+                any_win |= bool(w)
+                all_lose &= a.mean() <= b.mean()
+                rows.append(f"{g}/{deg}: R1 {_ci(a)} vs R0 {_ci(b)}")
+        if rows:
+            verdict = ("held" if any_win else "rejected" if all_lose and not unknown
+                       else "inconclusive")
+            add("H8", "held-out F1, R1 vs R0, gated arms", verdict, "; ".join(rows),
+                "intervention 7 (clean-teacher distillation)" if verdict == "rejected" else "")
+    return pd.DataFrame(out, columns=["hypothesis", "regime", "scope", "verdict", "evidence",
+                                      "action"])
+
+
+SAR_PROBE_MIN = 0.8   # plan: fusion SAR pathway < 0.8 x SAR-only triggers intervention 1
+
+
+def sar_pathway(runs: pd.DataFrame) -> pd.DataFrame:
+    """E3: macro-F1 of each fusion arm with optical blanked (`zero_optical`, and `drop_optical`
+    where swept) as a fraction of the SAR-only arm's clean macro-F1, per arm. A ratio under
+    SAR_PROBE_MIN means the fusion model has not learned to use SAR on its own: modality
+    imbalance, the trigger for the auxiliary-head intervention."""
+    cv = runs.attrs.get("curves")
+    if cv is None or "sar" not in set(runs["model"]):
+        return pd.DataFrame(columns=["model", "probe", "n_seeds", "F1_mean", "F1_min",
+                                     "F1_max", "sar_only", "ratio", "below_threshold"])
+    sar = _vals(runs, "sar", None, "clean")
+    rows = []
+    for probe in ("zero_optical", "drop_optical"):
+        for m in [f for f in FUSION if f in set(runs["model"])]:
+            v = _f1_at_full(runs, m, probe)
+            if not len(v):
+                continue
+            ratio = float(v.mean() / sar.mean()) if len(sar) and sar.mean() > 0 else np.nan
+            rows.append({"model": m, "probe": probe, "n_seeds": len(v), "F1_mean": v.mean(),
+                         "F1_min": v.min(), "F1_max": v.max(), "sar_only": float(sar.mean()),
+                         "ratio": ratio, "below_threshold": bool(ratio < SAR_PROBE_MIN)})
+    return pd.DataFrame(rows)
+
+
+def _f1_at_full(runs: pd.DataFrame, model: str, deg: str) -> np.ndarray:
+    """F1 at the degradation's maximum severity, one value per run (for binary dropout: the
+    value with the modality gone). Read from the retained curve table in `runs.attrs`."""
+    cv = runs.attrs.get("curves")
+    if cv is None:
+        return np.array([])
+    g = cv[(cv["model"] == model) & (cv["degradation"] == deg)]
+    g = g[g["severity"] == g.groupby("run_id")["severity"].transform("max")]
+    return g["F1"].to_numpy(dtype=float)
 
 
 def separable(runs: pd.DataFrame) -> bool | None:
@@ -410,14 +537,14 @@ def plot_h4(runs: pd.DataFrame, path: Path, colors: dict[str, str]) -> None:
 
 # ---------------------------------------------------------------- entrypoint
 
-def analyse(root: Path, out: Path, metric: str = METRIC) -> dict[str, Path]:
-    df = load_results(root)
-    cv = curves(df, metric)
-    runs = per_run(df, cv, metric)
+def _tables(df: pd.DataFrame, cv: pd.DataFrame, runs: pd.DataFrame, regime: str,
+            other: pd.DataFrame | None, out: Path, metric: str) -> dict[str, Path]:
+    out.mkdir(parents=True, exist_ok=True)
     runs.attrs["params"] = (df.drop_duplicates("model").set_index("model")["params"]
                             .dropna().to_dict())
-    out.mkdir(parents=True, exist_ok=True)
-    t1, t2 = table1(df, runs), hypotheses(runs)
+    runs.attrs["curves"] = cv
+    t1, t2 = table1(df, runs), hypotheses(runs, regime, other)
+    sar_pathway(runs).to_csv(out / "sar_pathway.csv", index=False)
     files = {"table1": out / "table1.csv", "table2": out / "table2_hypotheses.csv",
              "orderings": out / "orderings.csv", "per_run": out / "per_run.csv",
              "curves": out / "curves.csv"}
@@ -430,22 +557,91 @@ def analyse(root: Path, out: Path, metric: str = METRIC) -> dict[str, Path]:
     if not cv.empty:
         files["fig1"] = out / "fig1_absolute.png"
         files["fig2"] = out / "fig2_retention.png"
-        plot_panels(cv, "F1", metric, f"Figure 1 - absolute {metric} under degradation",
+        plot_panels(cv, "F1", metric, f"Figure 1 - absolute {metric} under degradation ({regime})",
                     files["fig1"], colors)
         plot_panels(cv, "R", "R(s) = F1(s) / F1(0)",
-                    "Figure 2 - relative retention (headline)", files["fig2"], colors)
+                    f"Figure 2 - relative retention ({regime})", files["fig2"], colors)
         if set(GATES) <= set(runs["model"]):
             files["fig3"] = out / "fig3_h4_interaction.png"
             plot_h4(runs, files["fig3"], colors)
     sep = separable(runs)
     (out / "summary.txt").write_text(
-        f"runs: {df['run_id'].nunique()}  configs: {sorted(df['model'].unique())}\n"
+        f"regime: {regime}  runs: {df['run_id'].nunique()}  configs: {sorted(df['model'].unique())}\n"
         f"degradations: {sorted(cv['degradation'].unique()) if not cv.empty else []}\n"
         f"configs separable beyond seed spread: {sep}"
         + ("  ** HARD STOP (§5): degradation protocol too weak **" if sep is False else "")
         + "\n\n" + t2.to_string(index=False) + "\n")
     files["summary"] = out / "summary.txt"
     return files
+
+
+def analyse(root: Path, out: Path, metric: str = METRIC) -> dict[str, Path]:
+    """One set of tables per training regime (R0, R1): directly in `out` when only one
+    regime is present, else in out/R0 and out/R1 (R1's H8 compares against R0)."""
+    df = load_results(root)
+    cv = curves(df, metric)
+    runs = per_run(df, cv, metric)
+    regime_of = df.drop_duplicates("run_id").set_index("run_id")["regime"]
+    runs["regime"] = runs["run_id"].map(regime_of)
+    regimes = sorted(set(regime_of))
+    files: dict[str, Path] = {}
+    for reg in regimes:
+        sub_df, sub_runs = df[df["regime"] == reg], runs[runs["regime"] == reg].copy()
+        sub_cv = cv[cv["run_id"].isin(sub_runs["run_id"])]
+        other = runs[runs["regime"] != reg] if len(regimes) > 1 else None
+        dest = out if len(regimes) == 1 else out / reg
+        f = _tables(sub_df, sub_cv, sub_runs, reg, other, dest, metric)
+        files.update({k if len(regimes) == 1 else f"{reg}/{k}": v for k, v in f.items()})
+    if len(regimes) > 1:
+        files["summary"] = out / "summary.txt"
+        files["summary"].write_text("\n".join(files[f"{r}/summary"].read_text()
+                                              for r in regimes))
+    return files
+
+
+def _auroc(truth: np.ndarray, score: np.ndarray) -> float:
+    """Area under the ROC curve via the rank-sum (ties get average ranks); NaN if one class."""
+    pos = int(truth.sum())
+    neg = truth.size - pos
+    if pos == 0 or neg == 0:
+        return float("nan")
+    r = pd.Series(score).rank().to_numpy()
+    return float((r[truth].sum() - pos * (pos + 1) / 2) / (pos * neg))
+
+
+def h4_probe(probe_files: list[Path]) -> pd.DataFrame:
+    """H4 (gates track reliability, R1 only) from E2 probe dumps, one file per run, on the
+    held-out cloud severities (> CLOUD_TRAINED_MAX):
+      global gate  Spearman(w_optical, clear fraction) per sample >= 0.6
+      spatial gate AUROC of (1 - w_optical) for tokens with cloud fraction >= 0.5   >= 0.75
+    Returns one row per (file, gate kind, severity); the verdict needs >= 2 seeds so it is
+    made by the caller across files."""
+    rows = []
+    for f in probe_files:
+        z = np.load(f, allow_pickle=False)
+        mods = [str(m) for m in z["modalities"]]
+        if "optical" not in mods:
+            continue
+        k_opt = mods.index("optical")
+        for k, sev in enumerate(z["severities"]):
+            if sev <= CLOUD_TRAINED_MAX or f"cloud_frac_s{k}" not in z:
+                continue
+            clear = 1.0 - z[f"cloud_frac_s{k}"].mean(axis=(1, 2))
+            if f"gate_map_s{k}" in z:
+                w = z[f"gate_map_s{k}"][:, k_opt]                      # (n, h, w)
+                truth = (z[f"cloud_frac_s{k}"] >= 0.5).ravel()
+                auc = _auroc(truth, (1 - w).ravel())
+                rows.append({"file": str(f), "gate": "spatial", "severity": float(sev),
+                             "metric": "token_auroc", "value": float(auc), "threshold": 0.75})
+            if f"gate_w_s{k}" in z:
+                rho = pd.Series(z[f"gate_w_s{k}"][:, k_opt]).rank().corr(pd.Series(clear).rank())
+                rows.append({"file": str(f), "gate": "global/mean", "severity": float(sev),
+                             "metric": "spearman_w_clear", "value": float(rho),
+                             "threshold": 0.6})
+    t = pd.DataFrame(rows, columns=["file", "gate", "severity", "metric", "value", "threshold"])
+    if len(t):
+        t["meets"] = t["value"] >= t["threshold"]
+    return t
 
 
 def aggregate(root: Path, out: Path, metric: str = METRIC) -> tuple[pd.DataFrame, list[Path]]:

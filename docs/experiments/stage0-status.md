@@ -1,17 +1,26 @@
 # Stage 0 status log
 
-Backlog: `stage0-backlog.md`; plan: `final-work-plan.md`. Last updated 2026-12-22.
+Backlog: `docs/plan/stage0-backlog.md`; plan: `docs/plan/final-work-plan.md`. Last updated 2026-12-22.
 Stage 0 is NOT passed: no [GATE] item that needs a GPU or real data has been run.
+Remote jobs run the pushed HEAD, and the SSL4EO weights are git-ignored, so a GPU run needs
+(1) `git push` from the user's machine and (2) the weights reachable in the job (not solved yet).
 
-## Done
+## Done (code + unit tests; GPU/real-data checks still listed under "Partly done")
 
 | Item | What | Verified by | Commit |
 |---|---|---|---|
 | A3 | Clear error for a missing tier manifest | unit test | c1f7f8e |
 | B1 | Speckle dB physics checked (was already additive in dB) | unit tests | c1f7f8e |
 | B5 | `temporal` renamed `cross_modal_conflict` (shard keys unchanged) | full suite | c1f7f8e |
+| D1 | ViT-S/16 encoder, SSL4EO adaptation; all six arms build and forward with `model/encoder=vit_s16` | `tests/test_vit.py`, manual forward on all arms | 02bff15 |
+| D3 | R1 regime `train_aug=r1` (`src/augment.py`): cloud <= 0.5 per sample, drop_optical/drop_sar per batch, dropout cap 0.25, held-out types never trained on, arm-aware | `tests/test_augment.py` | 02bff15 |
+| E1 | `map_macro` metric in `make_metrics`, `ResultsRow`, `--metric` | `tests/test_metrics.py` | 02bff15 |
+| E2 | `src/probe.py`: 512-sample probe, per-token gate map, class-token attention, cloud truth | `tests/test_probe.py` | 8a83f43 |
+| E3 | `ModalityZero` + `zero_optical` degradation, `sar_pathway()` table (ratio vs SAR-only, threshold 0.8) | `tests/test_analysis.py`, `test_degradations.py` | uncommitted |
+| E4 | Trapezoid AUDC on severity scaled to [0,1]; per-regime tables; `none` ordering dropped; H1-H3, H5-H8 per plan; `h4_probe` (global Spearman >= 0.6, token AUROC >= 0.75, severities > 0.5); single seed = inconclusive | `tests/test_analysis.py` | uncommitted |
+| E5 | `src/visualise.py`: gate-map/attention grid and trust-vs-damage curve | `tests/test_visualise.py` | uncommitted |
 
-Full suite at c1f7f8e: 171 passed.
+Full suite: 199 passed, 1 skipped (+1 `test_submit` failure that only occurs in the cloud container copy, `No module named 'plan'`).
 
 ## Partly done
 
@@ -19,18 +28,20 @@ Full suite at c1f7f8e: 171 passed.
 |---|---|---|
 | B2 [GATE] | Looks grid L = inf,64..1 (severity = index 0..7) | SAR-only retention check (GPU) |
 | B3 | Per-token cloud fraction; mask kept in memory; median blob >= 2 tokens tested | Saving to disk; separate boundary-token reporting |
-| B4 [GATE] | Seeding per (patch_id, severity) | Saving masks/parameters; check on real shards (synthetic/dummy only so far) |
-| D1 (uncommitted) | `src/vit.py`, `encoder/vit_s16.yaml`, `tests/test_vit.py` (8 passed); S1/S2 checkpoints in `weights/` (git-ignored) | Forward pass on a real batch; loss below random init; check inside FusionNet arms; full suite; commit |
+| B4 [GATE] | Seeding per (patch_id, severity) | Saving masks/parameters; check on real shards |
+| D1 | see above | Forward pass on a real batch; loss below random init |
+| E1 | metric exists | rank-disagreement flag F1-AUDC vs mAP-AUDC |
+| E2 [GATE] | probe code | run on a real checkpoint; probe also for `gate_global` class-token variant |
+| E5 | two figures | band-importance (Ch. 5) and reliability diagrams (Ch. 6) need models that do not exist yet |
 
 ## Not started
 
-A1 [GATE], A2 [GATE], C1, C2 [GATE], C3, D2, D3, D4, E1, E2 [GATE], E3, E4, E5,
-F1 [GATE], F2 [GATE], F3, G1 [GATE], G2, G3, G4.
+A1 [GATE], A2 [GATE], C1, C2 [GATE], C3, D2 (class-token global gate decision), D4, F1 [GATE], F2 [GATE], F3, G1 [GATE], G2, G3, G4.
 
 ## Notes and open issues
 
-- `analysis.py` averages over severities; the plan asks for a trapezoid on severity scaled to [0,1].
-- `analysis.py` H6 still has the old meaning, not the plan's (E4).
-- D2: `ViTEncoder` returns patch tokens only; the plan puts the global gate on class tokens.
+- `zero_optical` is added to the `full` grid in `configs/evaluate.yaml` and to preflight; pilot grid unchanged.
+- D2: `ViTEncoder` returns patch tokens only; global gate pools mean patch tokens, the plan puts it on class tokens. Needs a deviation row.
 - D1: 120 px input is bilinearly resized to 128 px inside the encoder.
-- Deviation rows (G2) for the speckle grid and the rename are not written yet.
+- Deviation rows (G2) still to write: speckle grid + correction, rename, ViT backbone, R1 regime, added mAP metric, trapezoid AUDC (changes pilot numbers: pilot used a plain mean), mean-pooled global gate.
+- `analysis.py` semantics changed (AUDC, hypotheses): pilot tables under `reports/exp1-pilot-2026-10-27/` were produced by the old definitions and are not reproducible with this code.

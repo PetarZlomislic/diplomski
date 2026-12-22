@@ -1,0 +1,4 @@
+# Optical present but blank (band mean): the SAR-pathway probe, E3. Evaluate at severities=[0,1].
+_target_: src.degradations.ModalityZero
+modality: optical
+fill: 0.0

@@ -95,6 +95,21 @@ class ModalityDropout(Degradation):
         return None
 
 
+class ModalityZero(Degradation):
+    """Sensor present but blank: any severity > 0 replaces `modality` with `fill` (0 = the
+    standardised band mean). Unlike `ModalityDropout` the arm still receives an input, so a
+    fusion model scored with optical zeroed shows what its SAR pathway does when the optical
+    branch contributes an uninformative signal (E3 probe). Binary, evaluate at [0, 1]."""
+
+    stochastic = False
+
+    def __init__(self, modality: str, fill: float = 0.0):
+        self.modality, self.fill = modality, fill
+
+    def apply(self, x, severity, generator, batch):
+        return torch.full_like(x, self.fill)
+
+
 def cloud_mask(n: int, h: int, w: int, fraction: float, generator: torch.Generator,
                octaves: tuple[int, ...] = (2, 4, 8), persistence: float = 0.5) -> Tensor:
     """Boolean (n, h, w) masks covering EXACTLY round(fraction * h * w) pixels each.
