@@ -1,0 +1,5 @@
+# R0: clean training (the default).
+_target_: src.augment.TrainDegradation
+p_cloud: 0.0
+p_drop_optical: 0.0
+p_drop_sar: 0.0

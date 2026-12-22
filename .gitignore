@@ -35,3 +35,6 @@ ui/*.log
 ui/npm-debug.log*
 ui/yarn-debug.log*
 ui/yarn-error.log*
+
+# Pretrained checkpoints (downloaded, CC BY 4.0)
+weights/

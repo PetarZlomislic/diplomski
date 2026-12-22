@@ -2,6 +2,7 @@ defaults:
   - model: dummy
   - data: dummy
   - degradation: none
+  - train_aug: none          # none = R0 clean training; train_aug=r1 = degradation-augmented
   - optim: adamw
   - sched: null              # null = constant lr; sched=cosine for cosine decay
   - trainer: default

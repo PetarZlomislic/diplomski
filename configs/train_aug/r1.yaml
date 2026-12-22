@@ -1,0 +1,8 @@
+# R1: degradation-augmented training (docs/plan/final-work-plan.md). One corruption with total
+# probability 0.5; cloud <= 0.5, drop_optical, drop_sar. Speckle, larger clouds and
+# cross_modal_conflict are held out of training.
+_target_: src.augment.TrainDegradation
+p_cloud: 0.25
+p_drop_optical: 0.125
+p_drop_sar: 0.125            # the two dropouts together are capped at 0.25
+cloud_max: 0.5               # cannot exceed 0.5: larger clouds are held out

@@ -84,7 +84,8 @@ def run(cfg: DictConfig, choices: dict[str, str]) -> Path:
         L.seed_everything(cfg.seed, workers=True, verbose=False)
         datamodule = instantiate(cfg.data)
         module = LitModule(model_cfg=resolved["model"], optim_cfg=resolved["optim"],
-                           threshold=cfg.threshold, sched_cfg=resolved.get("sched"))
+                           threshold=cfg.threshold, sched_cfg=resolved.get("sched"),
+                           train_aug_cfg={**resolved["train_aug"], "seed": cfg.seed})
         best_cb = ModelCheckpoint(dirpath=ckpt_dir, filename="best", monitor="val/f1_macro",
                                   mode="max", save_last=True)
         callbacks = [

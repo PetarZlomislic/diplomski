@@ -55,6 +55,7 @@ class ResultsRow:
     flops: float | None = None           # forward FLOPs per sample, clean input
     f1_per_class: str | None = None      # JSON list, one F1 per class
     modality_weights: str | None = None  # JSON {modality: mean fusion weight}; gates/late only
+    map_macro: float | None = None       # threshold-free macro average precision (E1)
 
 
 FIELDNAMES = [f.name for f in fields(ResultsRow)]
@@ -216,7 +217,8 @@ def _evaluate(meta, train_cfg, ckpt_path, ckpt_kind, degradation_cfg, degradatio
             model=meta.model, data=meta.data, degradation=degradation_name,
             severity=float(severity), seed=int(train_cfg.seed), split="test",
             ckpt_kind=ckpt_kind, threshold=threshold, f1_macro=m["f1_macro"],
-            f1_micro=m["f1_micro"], accuracy=m["accuracy"], ece=None, params=params,
+            f1_micro=m["f1_micro"], accuracy=m["accuracy"], map_macro=m["map_macro"],
+            ece=None, params=params,
             latency_ms=1000 * elapsed / n if n else None, flops=flops,
             f1_per_class=json.dumps(per_class), modality_weights=weights))
         log.emit("eval_progress", degradation=degradation_name, severity=float(severity),

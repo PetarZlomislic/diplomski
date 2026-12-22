@@ -36,7 +36,7 @@ DEGRADATIONS = ("cloud", "speckle", "drop_optical", "drop_sar", "cross_modal_con
 OPTICAL_DEGRADATIONS = ("cloud", "drop_optical")
 H5_RHO = 0.8
 METRIC = "f1_macro"
-METRICS = ["f1_macro", "f1_micro", "accuracy"]
+METRICS = ["f1_macro", "f1_micro", "accuracy", "map_macro"]
 # Validated categorical palette (light surface), assigned in fixed order, never cycled.
 SERIES_COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100",
                  "#e87ba4", "#008300", "#4a3aa7", "#e34948"]

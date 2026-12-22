@@ -16,7 +16,11 @@ import torch
 from hydra.utils import instantiate
 from torch import Tensor, nn
 from torchmetrics import MetricCollection
-from torchmetrics.classification import MultilabelAccuracy, MultilabelF1Score
+from torchmetrics.classification import (
+    MultilabelAccuracy,
+    MultilabelAveragePrecision,
+    MultilabelF1Score,
+)
 
 Feats = dict[str, Tensor | None]
 
@@ -287,10 +291,13 @@ class DummyModel(nn.Module):
 
 def make_metrics(num_classes: int, threshold: float, per_class: bool = False) -> MetricCollection:
     """Scalar metrics; `per_class` adds "f1_per_class", a (num_classes,) vector, which
-    cannot go through `log_dict`, so training never asks for it."""
+    cannot go through `log_dict`, so training never asks for it. `map_macro` is the
+    threshold-free companion of `f1_macro` (mean average precision over classes): it ranks
+    scores, so it does not move when a model's logits drift across `threshold`."""
     f1 = lambda avg: MultilabelF1Score(num_classes, threshold=threshold, average=avg)  # noqa: E731
     metrics = {"f1_macro": f1("macro"), "f1_micro": f1("micro"),
-               "accuracy": MultilabelAccuracy(num_classes, threshold=threshold)}
+               "accuracy": MultilabelAccuracy(num_classes, threshold=threshold),
+               "map_macro": MultilabelAveragePrecision(num_classes, average="macro")}
     if per_class:
         metrics["f1_per_class"] = f1(None)
     return MetricCollection(metrics)
@@ -304,10 +311,13 @@ class LitModule(L.LightningModule):
     """
 
     def __init__(self, model_cfg: dict[str, Any], optim_cfg: dict[str, Any], threshold: float,
-                 sched_cfg: dict[str, Any] | None = None):
+                 sched_cfg: dict[str, Any] | None = None,
+                 train_aug_cfg: dict[str, Any] | None = None):
         super().__init__()
         self.save_hyperparameters()
         self.model = instantiate(model_cfg)
+        # R1 regime (src/augment.py); None or all-zero probabilities = clean training (R0).
+        self.train_aug = instantiate(train_aug_cfg) if train_aug_cfg else None
         self.loss_fn = nn.BCEWithLogitsLoss()
         num_classes = model_cfg["num_classes"]
         self.val_metrics = make_metrics(num_classes, threshold).clone(prefix="val/")
@@ -325,6 +335,9 @@ class LitModule(L.LightningModule):
         return loss
 
     def training_step(self, batch, batch_idx):
+        if self.train_aug is not None:
+            mods = getattr(self.model, "required_modalities", ("optical", "sar"))
+            batch = self.train_aug(batch, mods, self.global_step)
         return self._step(batch, "train")
 
     def validation_step(self, batch, batch_idx):

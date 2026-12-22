@@ -1,0 +1,15 @@
+# ViT-S/16 per stream, SSL4EO-S12 MAE initialisation (weights CC BY 4.0; code Apache-2.0).
+# Checkpoints (HF wangyi111/SSL4EO-S12): B13_vits16_mae_ep99_enc.pth (S2, 13-band L1C; B10 is
+# dropped here) and B2_vits16_mae_ep99_enc.pth (S1). Input is resized to 128 px -> 8x8 tokens.
+# `pretrained: null` = random init (smoke tests). Paths are relative to the working directory.
+_target_: src.vit.ViTEncoder
+_partial_: true
+img_size: 128
+patch: 16
+dim: 384
+depth: 12
+heads: 6
+pretrained:
+  optical: weights/B13_vits16_mae_ep99_enc.pth
+  sar: weights/B2_vits16_mae_ep99_enc.pth
+init_seed: null
