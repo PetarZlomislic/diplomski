@@ -3,11 +3,30 @@
 Drop-in for `models.ConvEncoder`: image -> feature map (B, dim, g, g). Parameter names match
 timm and the SSL4EO-S12 checkpoints, so the encoder-only checkpoints load directly.
 """
+import os
+from pathlib import Path
+
 import torch
 from torch import Tensor, nn
 
 S2_B10_INDEX = 10  # SSL4EO-S12 S2 checkpoints are L1C (13 bands, B01..B12 incl. B10); reBEN is
 #                    L2A (12 bands, no B10), so that input channel is dropped from the kernel.
+
+
+def resolve_weights(path: str) -> str:
+    """The checkpoint at `path`, or, if it is missing and WEIGHTS_REPO ("<user>/<dataset>") is
+    set, the file of the same name from that Hub dataset repo (private repos use HF_TOKEN).
+    Checkpoints are git-ignored, so a remote job gets them from the Hub, not from the clone."""
+    if Path(path).exists():
+        return path
+    repo = os.environ.get("WEIGHTS_REPO")
+    if not repo:
+        raise FileNotFoundError(f"{path} not found; put the SSL4EO-S12 checkpoints in weights/ "
+                                "or set WEIGHTS_REPO=<user>/<hub dataset repo> holding them")
+    from huggingface_hub import hf_hub_download
+
+    return hf_hub_download(repo, Path(path).name, repo_type="dataset",
+                           token=os.environ.get("HF_TOKEN"))
 
 
 class _ViTBlock(nn.Module):
@@ -117,7 +136,7 @@ class ViTEncoder(nn.Module):
         for m in self.modalities:
             if m not in pretrained:
                 raise ValueError(f"no pretrained checkpoint for modality {m!r}")
-            st = torch.load(pretrained[m], map_location="cpu", weights_only=True)
+            st = torch.load(resolve_weights(pretrained[m]), map_location="cpu", weights_only=True)
             states[m] = st.get("state_dict", st)
         kernels = [ssl4eo_kernel(states[m], m) for m in self.modalities]
         first = states[self.modalities[0]]

@@ -81,3 +81,25 @@ def test_pretrained_forward_on_both_streams_is_finite() -> None:
         enc = ViTEncoder(BANDS, (mod,), pretrained={mod: str(S2 if mod == "optical" else S1)})
         out = enc.eval()(torch.randn(2, c, 120, 120))
         assert out.shape == (2, 384, 8, 8) and torch.isfinite(out).all()
+
+
+def test_missing_weights_without_repo_explain_the_fix(monkeypatch) -> None:
+    from src.vit import resolve_weights
+
+    monkeypatch.delenv("WEIGHTS_REPO", raising=False)
+    with pytest.raises(FileNotFoundError, match="WEIGHTS_REPO"):
+        resolve_weights("weights/does-not-exist.pth")
+
+
+def test_missing_weights_come_from_the_hub_repo(monkeypatch, tmp_path) -> None:
+    import huggingface_hub
+
+    got = {}
+    monkeypatch.setenv("WEIGHTS_REPO", "me/ssl4eo")
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download",
+                        lambda repo, name, **kw: got.update(repo=repo, name=name, **kw) or "x.pth")
+    from src.vit import resolve_weights
+
+    assert resolve_weights("weights/not-on-disk.pth") == "x.pth"
+    assert got["repo"] == "me/ssl4eo" and got["name"] == "not-on-disk.pth"
+    assert got["repo_type"] == "dataset"

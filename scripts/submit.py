@@ -172,6 +172,8 @@ def submit_hf(a: argparse.Namespace, overrides: list[str]) -> str | None:
            *secrets, "-e", "RUN_ENV=hf_jobs", "-e", f"REPO_SLUG={slug}", "-e", f"REPO_SHA={sha}",
            "-e", f"ENTRY={a.entry}", "-e", f"MAX_RUNTIME_S={seconds(timeout)}",
            *(["-e", f"DATASETS={data}"] if data else []),
+           *(["-e", f"WEIGHTS_REPO={os.environ['WEIGHTS_REPO']}"]
+             if os.environ.get("WEIGHTS_REPO") else []),
            *(["-e", f"MIN_FREE_GB={a.min_free_gb}"] if getattr(a, "min_free_gb", None) else []),
            "-v", f"hf://buckets/{bucket}/ckpt:/ckpt",
            f"https://raw.githubusercontent.com/{slug}/{sha}/scripts/bootstrap.py", "--", *overrides]
