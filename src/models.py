@@ -180,6 +180,7 @@ class _Gate(nn.Module):
         self.gate = nn.Sequential(nn.Conv2d(m * dim, hidden, 1), nn.ReLU(),
                                   nn.Conv2d(hidden, m, 1))
         self.last_weights: Tensor | None = None
+        self.last_map: Tensor | None = None  # (B, M, h, w) per-token weights (E2 probe)
 
     def forward(self, feats: Feats) -> Tensor:
         ref = _first_present(feats, self.modalities)
@@ -191,6 +192,7 @@ class _Gate(nn.Module):
             maps = maps.mean(dim=(3, 4), keepdim=True)                   # (B, M, D, 1, 1)
         w = masked_softmax(self.gate(maps.flatten(1, 2)), present, dim=1)  # (B, M, h, w)
         self.last_weights = w.detach().mean(dim=(2, 3))
+        self.last_map = w.detach()
         return (w.unsqueeze(2) * maps).sum(1).mean(dim=(2, 3))
 
 

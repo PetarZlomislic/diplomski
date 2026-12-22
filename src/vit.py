@@ -16,6 +16,8 @@ class _ViTBlock(nn.Module):
     def __init__(self, dim: int, heads: int, mlp_ratio: float = 4.0):
         super().__init__()
         self.heads = heads
+        self.store_attn = False             # E2 probe: keep the class token's attention row
+        self.last_cls_attn: Tensor | None = None  # (B, n - 1) head-mean attention, cls -> patches
         self.norm1 = nn.LayerNorm(dim, eps=1e-6)
         self.attn = nn.Module()
         self.attn.qkv = nn.Linear(dim, 3 * dim)
@@ -29,6 +31,9 @@ class _ViTBlock(nn.Module):
         b, n, d = x.shape
         q, k, v = (self.attn.qkv(self.norm1(x)).view(b, n, 3, self.heads, d // self.heads)
                    .permute(2, 0, 3, 1, 4))
+        if self.store_attn:
+            a = torch.softmax(q[:, :, :1] @ k.transpose(-1, -2) / (q.shape[-1] ** 0.5), dim=-1)
+            self.last_cls_attn = a.mean(1)[:, 0, 1:].detach()
         y = nn.functional.scaled_dot_product_attention(q, k, v).transpose(1, 2).reshape(b, n, d)
         x = x + self.attn.proj(y)
         return x + self.mlp.fc2(nn.functional.gelu(self.mlp.fc1(self.norm2(x))))
