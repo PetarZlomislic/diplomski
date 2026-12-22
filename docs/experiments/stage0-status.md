@@ -18,6 +18,8 @@ Remote jobs run the pushed HEAD, and the SSL4EO weights are git-ignored, so a GP
 | E2 | `src/probe.py`: 512-sample probe, per-token gate map, class-token attention, cloud truth | `tests/test_probe.py` | 8a83f43 |
 | E3 | `ModalityZero` + `zero_optical` degradation, `sar_pathway()` table (ratio vs SAR-only, threshold 0.8) | `tests/test_analysis.py`, `test_degradations.py` | uncommitted |
 | E4 | Trapezoid AUDC on severity scaled to [0,1]; per-regime tables; `none` ordering dropped; H1-H3, H5-H8 per plan; `h4_probe` (global Spearman >= 0.6, token AUROC >= 0.75, severities > 0.5); single seed = inconclusive | `tests/test_analysis.py` | uncommitted |
+| G2 | Deviation rows #17-#26 (append only, no existing row touched) | `git diff`: 10 insertions, 0 deletions | next commit |
+| D2 | Global gate = mean of patch tokens (decision, deviation #24) | - | next commit |
 | E5 | `src/visualise.py`: gate-map/attention grid and trust-vs-damage curve | `tests/test_visualise.py` | uncommitted |
 
 Full suite: 199 passed, 1 skipped (+1 `test_submit` failure that only occurs in the cloud container copy, `No module named 'plan'`).
@@ -36,12 +38,12 @@ Full suite: 199 passed, 1 skipped (+1 `test_submit` failure that only occurs in 
 
 ## Not started
 
-A1 [GATE], A2 [GATE], C1, C2 [GATE], C3, D2 (class-token global gate decision), D4, F1 [GATE], F2 [GATE], F3, G1 [GATE], G2, G3, G4.
+A1 [GATE], A2 [GATE], C1, C2 [GATE], C3, D4, F1 [GATE], F2 [GATE], F3, G1 [GATE], G3, G4.
 
 ## Notes and open issues
 
 - `zero_optical` is added to the `full` grid in `configs/evaluate.yaml` and to preflight; pilot grid unchanged.
-- D2: `ViTEncoder` returns patch tokens only; global gate pools mean patch tokens, the plan puts it on class tokens. Needs a deviation row.
+- D2 decided: global gate pools mean patch tokens, not class tokens (deviation #24).
 - D1: 120 px input is bilinearly resized to 128 px inside the encoder.
-- Deviation rows (G2) still to write: speckle grid + correction, rename, ViT backbone, R1 regime, added mAP metric, trapezoid AUDC (changes pilot numbers: pilot used a plain mean), mean-pooled global gate.
+- G2 done: deviation rows #17-#26 appended to `exp1-deviations.md` (backbone, R1, speckle grid, rename, mAP, trapezoid AUDC, H1-H8, mean-pooled gate, 120->128 resize, zero_optical).
 - `analysis.py` semantics changed (AUDC, hypotheses): pilot tables under `reports/exp1-pilot-2026-10-27/` were produced by the old definitions and are not reproducible with this code.
