@@ -20,25 +20,29 @@ Remote jobs run the pushed HEAD, and the SSL4EO weights are git-ignored, so a GP
 | E4 | Trapezoid AUDC on severity scaled to [0,1]; per-regime tables; `none` ordering dropped; H1-H3, H5-H8 per plan; `h4_probe` (global Spearman >= 0.6, token AUROC >= 0.75, severities > 0.5); single seed = inconclusive | `tests/test_analysis.py` | uncommitted |
 | G2 | Deviation rows #17-#26 (append only, no existing row touched) | `git diff`: 10 insertions, 0 deletions | next commit |
 | D2 | Global gate = mean of patch tokens (decision, deviation #24) | - | next commit |
+| B3, B4 (disk part) | `src/groundtruth.py`: per-sample seeds, per-token cloud fraction, packed pixel masks, boundary-token share (0.1 to 0.9) saved per severity | `tests/test_groundtruth.py` | next commit |
+| D4 | `interventions.*` config stubs; enabling one raises NotImplementedError | `tests/test_smoke.py` | next commit |
+| E1 | rank-disagreement table F1-AUDC vs mAP-AUDC (`metric_rank_disagreement.csv`) | `tests/test_analysis.py` | next commit |
+| G3 | `docs/plan/corrections.md` (also in the Claude project as `claude/corrections.md`) + addendum to `exp1-preanalysis.md`; the older project docs `pretrained-models.md`, `thesis-plan.md`, `exp1-preanalysis.md` still contain the stale claims and point here | - | next commit |
+| G4 | `submit.py` refuses a HEAD that is on no remote branch (besides refusing a dirty tree) | `tests/test_submit.py` | next commit |
 | E5 | `src/visualise.py`: gate-map/attention grid and trust-vs-damage curve | `tests/test_visualise.py` | uncommitted |
 
-Full suite: 199 passed, 1 skipped (+1 `test_submit` failure that only occurs in the cloud container copy, `No module named 'plan'`).
+Full suite: 207 passed, 1 skipped (+1 `test_submit` failure that only occurs in the cloud container copy, `No module named 'plan'`).
 
 ## Partly done
 
 | Item | Done | Still open |
 |---|---|---|
 | B2 [GATE] | Looks grid L = inf,64..1 (severity = index 0..7) | SAR-only retention check (GPU) |
-| B3 | Per-token cloud fraction; mask kept in memory; median blob >= 2 tokens tested | Saving to disk; separate boundary-token reporting |
-| B4 [GATE] | Seeding per (patch_id, severity) | Saving masks/parameters; check on real shards |
+| B3 | Per-token cloud fraction, saved to disk by `groundtruth.py`, boundary share reported | run on real shards |
+| B4 [GATE] | Seeding per (patch_id, severity); masks and seeds saved | check on real shards (two arms byte-identical) |
 | D1 | see above | Forward pass on a real batch; loss below random init |
-| E1 | metric exists | rank-disagreement flag F1-AUDC vs mAP-AUDC |
 | E2 [GATE] | probe code | run on a real checkpoint; probe also for `gate_global` class-token variant |
 | E5 | two figures | band-importance (Ch. 5) and reliability diagrams (Ch. 6) need models that do not exist yet |
 
 ## Not started
 
-A1 [GATE], A2 [GATE], C1, C2 [GATE], C3, D4, F1 [GATE], F2 [GATE], F3, G1 [GATE], G3, G4.
+A1 [GATE], A2 [GATE], C1, C2 [GATE], C3, F1 [GATE], F2 [GATE], F3, G1 [GATE].
 
 ## Notes and open issues
 

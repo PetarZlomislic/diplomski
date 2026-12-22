@@ -56,6 +56,10 @@ def run(cfg: DictConfig, choices: dict[str, str]) -> Path:
     training continues in the original run dir under the original run_id.
     """
     env = detect()
+    on = {k: v for k, v in (cfg.get("interventions") or {}).items() if v}
+    if on:
+        raise NotImplementedError(f"interventions {on} are config stubs, not implemented yet: "
+                                  "build one only when a result triggers it")
     resume = cfg.get("resume_from_checkpoint")
     if resume:
         output_dir = Path(resume).resolve().parent.parent

@@ -537,6 +537,24 @@ def plot_h4(runs: pd.DataFrame, path: Path, colors: dict[str, str]) -> None:
 
 # ---------------------------------------------------------------- entrypoint
 
+def metric_disagreement(df: pd.DataFrame, a: str = "f1_macro", b: str = "map_macro") -> pd.DataFrame:
+    """E1: per degradation, the order of configs by mean AUDC under metric `a` and under `b`.
+    `disagree` flags a degradation where the two orders differ: report it, do not resolve it.
+    Empty when `b` was not logged (pilot rows)."""
+    if b not in df or df[b].isna().all():
+        return pd.DataFrame(columns=["degradation", f"order_{a}", f"order_{b}", "disagree"])
+    orders = {}
+    for m in (a, b):
+        d = df[df[m].notna()]
+        cv = curves(d, m)
+        t = per_run(d, cv, m).groupby(["degradation", "model"], as_index=False)["AUDC"].mean()
+        orders[m] = {deg: " > ".join(g.sort_values("AUDC", ascending=False)["model"])
+                     for deg, g in t.groupby("degradation") if deg != "none"}
+    rows = [{"degradation": deg, f"order_{a}": oa, f"order_{b}": orders[b].get(deg, ""),
+             "disagree": oa != orders[b].get(deg, "")} for deg, oa in orders[a].items()]
+    return pd.DataFrame(rows)
+
+
 def _tables(df: pd.DataFrame, cv: pd.DataFrame, runs: pd.DataFrame, regime: str,
             other: pd.DataFrame | None, out: Path, metric: str) -> dict[str, Path]:
     out.mkdir(parents=True, exist_ok=True)
@@ -545,6 +563,7 @@ def _tables(df: pd.DataFrame, cv: pd.DataFrame, runs: pd.DataFrame, regime: str,
     runs.attrs["curves"] = cv
     t1, t2 = table1(df, runs), hypotheses(runs, regime, other)
     sar_pathway(runs).to_csv(out / "sar_pathway.csv", index=False)
+    metric_disagreement(df).to_csv(out / "metric_rank_disagreement.csv", index=False)
     files = {"table1": out / "table1.csv", "table2": out / "table2_hypotheses.csv",
              "orderings": out / "orderings.csv", "per_run": out / "per_run.csv",
              "curves": out / "curves.csv"}

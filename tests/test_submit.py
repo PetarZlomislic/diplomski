@@ -31,6 +31,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     subprocess.run([*GIT, "commit", "-qm", "init"], cwd=r, check=True)
     subprocess.run(["git", "remote", "add", "origin", "git@github.com:acme/robustness-eval.git"],
                    cwd=r, check=True)
+    subprocess.run(["git", "update-ref", "refs/remotes/origin/main", "HEAD"], cwd=r, check=True)
     env = {k: v for k, v in os.environ.items() if k not in ("REPO_SLUG", "WANDB_API_KEY")}
     monkeypatch.setattr(os, "environ", env | {"HF_BUCKET": "acme/ckpts",
                                               "KAGGLE_KERNEL": "acme/rob-train"})
@@ -429,3 +430,17 @@ def test_hung_status_call_is_retried_not_waited_on(submit, fake_cloud, monkeypat
     monkeypatch.setattr(submit.mod.time, "sleep", lambda s: None)
     out = submit("kaggle", *PILOT, "model=opt")
     assert "status call timed out after 120 s" in out and "acme/rob-train: COMPLETE" in out
+
+
+def test_unpushed_head_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """G4: the job downloads the pushed commit, so HEAD must be on a remote branch."""
+    mod = _load_submit()
+    answers = {("status", "--porcelain"): "", ("branch", "-r", "--contains", "HEAD"): "",
+               ("rev-parse", "HEAD"): "abc123"}
+    monkeypatch.setattr(mod, "git", lambda *a: answers.get(a, ""))
+    monkeypatch.setattr(mod, "repo_slug", lambda: "me/repo")
+    with pytest.raises(SystemExit):
+        mod.pinned_commit(allow_dirty=False, dry_run=False)
+    assert mod.pinned_commit(allow_dirty=False, dry_run=True) == ("me/repo", "abc123")
+    answers[("branch", "-r", "--contains", "HEAD")] = "origin/main"
+    assert mod.pinned_commit(allow_dirty=False, dry_run=False) == ("me/repo", "abc123")

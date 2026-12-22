@@ -105,6 +105,10 @@ def pinned_commit(allow_dirty: bool, dry_run: bool) -> tuple[str, str]:
     slug = repo_slug()
     if slug.startswith("UNSET_OWNER/") and not dry_run:
         die("no origin remote; set REPO_SLUG=owner/repo")
+    if not slug.startswith("UNSET_OWNER/") and not dry_run and not git(
+            "branch", "-r", "--contains", "HEAD"):
+        die("HEAD is not on any remote branch: the job downloads the pushed commit and would "
+            "fail. Push first (git push origin <branch>)")
     return slug, git("rev-parse", "HEAD")
 
 

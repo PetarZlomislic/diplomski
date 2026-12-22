@@ -207,3 +207,16 @@ def test_clean_eval_falls_back_to_last_when_no_best(tmp_path) -> None:
     (results,) = (run_dir / "results").glob("*.csv")
     (row,) = list(csv.DictReader(results.open()))
     assert row["ckpt_kind"] == "last"
+
+
+def test_intervention_stubs_refuse_to_run_silently(tmp_path) -> None:
+    import pytest
+    from hydra import compose, initialize
+
+    from src.train import run
+
+    with initialize(config_path="../configs", version_base="1.3"):
+        cfg = compose(config_name="config", overrides=[
+            "interventions.aux_unimodal_heads=0.5", f"output_dir={tmp_path}"])
+    with pytest.raises(NotImplementedError, match="aux_unimodal_heads"):
+        run(cfg, {"model": "dummy", "data": "dummy"})

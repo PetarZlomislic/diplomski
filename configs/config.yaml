@@ -11,6 +11,12 @@ defaults:
 seed: 0
 degradation_seed: 12345      # deliberately independent of `seed`
 
+# Stubs for interventions that a result may trigger (docs/plan/final-work-plan.md). Not built:
+# turning one on raises until it is implemented, so a config can never silently ignore it.
+interventions:
+  aux_unimodal_heads: 0.0    # weight of per-modality auxiliary CE heads (intervention 1)
+  modality_tokens: false     # masked attention with modality tokens (intervention 3)
+
 # Multi-label decision threshold. The one place it is set; affects every reported metric.
 threshold: 0.5
 

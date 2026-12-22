@@ -167,3 +167,9 @@ That third check is the highest-value one in the list: it catches a wiring error
 5. **Table 2** — hypothesis outcomes: held / rejected / inconclusive, with the number that decided each
 6. **A stated selection** — which mechanism carries forward to Ch. 5/6, and the specific result that justifies it
 7. **A deviations log** — anything done differently from this document, and why
+
+---
+
+## Addendum 2026-12-22 (appended; nothing above was edited)
+
+Stage 2 is governed by `docs/plan/final-work-plan.md`; this document stays as the Stage 1 pre-analysis. Corrections to claims made above (the unsourced 86.4 mAP figure in §6, the `temporal` degradation and the H1 to H6 and AUDC definitions) are in `docs/plan/corrections.md` and deviation rows #17 to #26.

@@ -208,3 +208,17 @@ def test_sar_pathway_ratio_against_sar_only() -> None:
     # SAR-only clean = 0.45; gates keep 0.7 * 0.7 = 0.49 at drop_optical, early 0.7 * 0.3.
     assert d.loc["gate_global", "ratio"] == pytest.approx(0.49 / 0.45, rel=0.01)
     assert not d.loc["gate_global", "below_threshold"] and d.loc["early", "below_threshold"]
+
+
+def test_metric_disagreement_flags_a_different_order() -> None:
+    from src.analysis import metric_disagreement
+    from src.evaluate import FIELDNAMES
+
+    rows = _rows()
+    # mAP orders gate_global above gate_spatial under cloud although F1 does the opposite.
+    rows = [replace(r, map_macro=(1.0 - r.f1_macro) if r.model == "opt" else r.f1_macro)
+            for r in rows]
+    df = pd.DataFrame([r.__dict__ for r in rows])[FIELDNAMES]
+    t = metric_disagreement(df).set_index("degradation")
+    assert bool(t.loc["cloud", "disagree"])
+    assert metric_disagreement(df.assign(map_macro=float("nan"))).empty
