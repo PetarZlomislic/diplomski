@@ -1,9 +1,11 @@
 # Stage 0 status log
 
-Backlog: `docs/plan/stage0-backlog.md`; plan: `docs/plan/final-work-plan.md`. Last updated 2026-12-22.
-Stage 0 is NOT passed: no [GATE] item that needs a GPU or real data has been run.
-Remote jobs run the pushed HEAD, and the SSL4EO weights are git-ignored, so a GPU run needs
-(1) `git push` from the user's machine and (2) the weights reachable in the job (not solved yet).
+Backlog: `docs/plan/stage0-backlog.md`; plan: `docs/plan/final-work-plan.md`. Last updated 2026-12-24.
+Stage 0 is NOT passed: the full degradation sweep, A1, A2, B2, B3/B4 on real shards, C1-C3, E2 on a
+real checkpoint, F2 timing and F3 have not been run. First GPU runs exist (see "First GPU results").
+Remote jobs run the pushed HEAD (`submit.py` refuses an unpushed or dirty HEAD). The SSL4EO weights
+are git-ignored and reach the job from the Hub dataset repo `WEIGHTS_REPO` (`peroz1/ssl4eo-vits16`),
+or from `WEIGHTS_DIR` / a Kaggle dataset (`src/vit.py::resolve_weights`).
 
 ## Done (code + unit tests; GPU/real-data checks still listed under "Partly done")
 
@@ -27,7 +29,35 @@ Remote jobs run the pushed HEAD, and the SSL4EO weights are git-ignored, so a GP
 | G4 | `submit.py` refuses a HEAD that is on no remote branch (besides refusing a dirty tree) | `tests/test_submit.py` | next commit |
 | E5 | `src/visualise.py`: gate-map/attention grid and trust-vs-damage curve | `tests/test_visualise.py` | uncommitted |
 
-Full suite: 207 passed, 1 skipped (+1 `test_submit` failure that only occurs in the cloud container copy, `No module named 'plan'`).
+Full suite: 215 passed in the container copy (209 on the user's machine before the last commit), 1 skipped (+1 `test_submit` failure that only occurs in the cloud container copy, `No module named 'plan'`).
+
+## First GPU results (2026-12-24, HF Jobs, HEAD 4059f90)
+
+`+experiment=exp1_vit data.data_uri=peroz1/reben-sweep trainer.max_epochs=2`, seed default, 15% tier,
+clean test set only (no degradation sweep). Single seed, 2 epochs: a sanity check, not a result.
+
+| Arm | macro-F1 | micro-F1 | macro-mAP | best val F1 | train s | samples/s | data_wait |
+|---|---|---|---|---|---|---|---|
+| sar | 0.376 | 0.562 | 0.498 | 0.369 | 154 | 560 | 0.31 |
+| opt | 0.520 | 0.691 | 0.617 | 0.544 | 190 | 530 | 0.31 to 0.62 |
+| early | 0.534 | 0.697 | 0.624 | 0.552 | 194 | 523 | 0.32 |
+| late | 0.508 | 0.690 | 0.625 | 0.518 | 197 | 459 | 0.12 |
+| gate_global | 0.526 | 0.694 | 0.631 | 0.536 | 198 | 458 | 0.12 |
+| gate_spatial (a10g-small) | 0.526 | 0.694 | 0.627 | 0.544 | 222 | 449 | 0.13 |
+| gate_spatial (l4x1) | 0.527 | 0.694 | 0.628 | 0.545 | 277 | 310 to 326 | 0.06 |
+| gate_spatial, random init (l4x1) | 0.482 | 0.648 | 0.545 | 0.483 | 279 | 299 | 0.06 |
+
+- D1 closed: pretrained beats random init (+0.045 F1, +0.083 mAP); weights download from the Hub repo works in a job.
+- SAR-only is far below `opt` (0.376 vs 0.520), the denominator of `sar_pathway()`.
+- Fusion arms lie within 0.026 F1 of each other; with one seed this is not a ranking.
+- Same `gate_spatial` on l4x1 and a10g-small differs by 0.001 F1 / 0.001 mAP (one pair only).
+- Clean evaluation takes 48 to 52 s per run; the 41.5 GB tier downloads in 85 s or 256 s depending on the node.
+- `sar` and `early` are mildly input-bound at 4 workers (data_wait 0.29 to 0.32); `opt` up to 0.62 in one run.
+- Run ids: opt 20261224-104955-2ddc8c, sar 20261224-104754-40fc82, early 20261224-104538-fbd94e,
+  late 20261224-104816-a94bd4, gate_global 20261224-104746-5768fb, gate_spatial 20261224-104652-b06718 (a10g)
+  and 20261224-102827-da7aa1 (l4x1), random init 20261224-105126-1f9538. Checkpoints in bucket `peroz1/diplomski`, `/ckpt/<run_id>`.
+- First attempt on Kaggle failed: `+experiment=exp1_pilot` forces CNN-only `model.encoder.width`/`pretrained` onto the ViT.
+  Use `+experiment=exp1_vit` for ViT runs (test `test_exp1_vit_experiment_builds_every_arm`).
 
 ## Partly done
 
@@ -36,13 +66,14 @@ Full suite: 207 passed, 1 skipped (+1 `test_submit` failure that only occurs in 
 | B2 [GATE] | Looks grid L = inf,64..1 (severity = index 0..7) | SAR-only retention check (GPU) |
 | B3 | Per-token cloud fraction, saved to disk by `groundtruth.py`, boundary share reported | run on real shards |
 | B4 [GATE] | Seeding per (patch_id, severity); masks and seeds saved | check on real shards (two arms byte-identical) |
-| D1 | see above | Forward pass on a real batch; loss below random init |
-| E2 [GATE] | probe code | run on a real checkpoint; probe also for `gate_global` class-token variant |
+| D1 | see above | (closed 2026-12-24, see First GPU results) |
+| F1 [GATE] | all six arms trained and evaluated clean on real data | degradation sweep for all six arms |
+| E2 [GATE] | probe code | run on a real checkpoint (`src.probe` is not a `submit.py` entry yet); probe also for `gate_global` class-token variant |
 | E5 | two figures | band-importance (Ch. 5) and reliability diagrams (Ch. 6) need models that do not exist yet |
 
 ## Not started
 
-A1 [GATE], A2 [GATE], C1, C2 [GATE], C3, F1 [GATE], F2 [GATE], F3, G1 [GATE].
+A1 [GATE], A2 [GATE], C1, C2 [GATE], C3, F2 [GATE] (only clean-eval and train timing known), F3, G1 [GATE].
 
 ## Notes and open issues
 
