@@ -444,3 +444,14 @@ def test_unpushed_head_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     assert mod.pinned_commit(allow_dirty=False, dry_run=True) == ("me/repo", "abc123")
     answers[("branch", "-r", "--contains", "HEAD")] = "origin/main"
     assert mod.pinned_commit(allow_dirty=False, dry_run=False) == ("me/repo", "abc123")
+
+
+def test_kaggle_stamps_weights_repo_and_attaches_the_weights_dataset(submit, repo) -> None:
+    out = submit("kaggle", "--dry-run", "--kernel", "acme/rob", *OVERRIDES,
+                 WEIGHTS_REPO="acme/ssl4eo", KAGGLE_WEIGHTS="acme/ssl4eo-weights")
+    meta = json.loads((repo / "outputs" / "kaggle_build" / "acme_rob"
+                       / "kernel-metadata.json").read_text())
+    assert "acme/ssl4eo-weights" in meta["dataset_sources"]
+    assert '"WEIGHTS_REPO": "acme/ssl4eo"' in (repo / "outputs" / "kaggle_build" / "acme_rob"
+                                               / "run.py").read_text()
+    assert out is not None

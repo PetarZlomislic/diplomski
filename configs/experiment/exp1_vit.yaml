@@ -1,0 +1,27 @@
+# @package _global_
+# Experiment 1 on the ViT-S/16 backbone (docs/plan/final-work-plan.md, deviation #17): same
+# data, schedule and degradation seed as exp1, but the encoder block is the ViT, not the CNN.
+# exp1 cannot be reused: it sets `model.encoder.width`/`pretrained`, which a ViT does not take.
+#   python scripts/submit.py auto +experiment=exp1_vit data.data_uri=<user>/reben-sweep \
+#       model=gate_spatial trainer.max_epochs=2
+# Add train_aug=r1 for the degradation-augmented regime. lr 1e-4: full finetuning of a
+# pretrained ViT (the CNN's 1e-3 would wreck the pretrained weights).
+defaults:
+  - override /data: streaming
+  - override /sched: cosine
+  - override /model/encoder: vit_s16
+
+data:
+  data_uri: ???
+  batch_size: 64
+  num_workers: 4
+  augment: true
+
+optim:
+  lr: 1e-4
+  weight_decay: 0.05
+
+trainer:
+  max_epochs: 15
+
+degradation_seed: 12345

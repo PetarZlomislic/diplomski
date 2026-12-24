@@ -229,7 +229,8 @@ def submit_kaggle(a: argparse.Namespace, overrides: list[str]) -> int:
              "HYDRA_OVERRIDES": shlex.join(overrides),  # split again by src/env.py
              "DATASETS": " ".join(r for r in repos if r not in mirrored),
              "KAGGLE_MIRRORS": " ".join(f"{r}={k}" for r, k in mirrored.items()),
-             "MIN_FREE_GB": str(getattr(a, "min_free_gb", None) or "")}
+             "MIN_FREE_GB": str(getattr(a, "min_free_gb", None) or ""),
+             "WEIGHTS_REPO": os.environ.get("WEIGHTS_REPO", "")}
     safe = re.sub(r"[^A-Za-z0-9._-]", "_", kernel)
     build = ROOT / "outputs" / "kaggle_build" / safe
     build.mkdir(parents=True, exist_ok=True)
@@ -240,7 +241,10 @@ def submit_kaggle(a: argparse.Namespace, overrides: list[str]) -> int:
     meta = {"id": kernel, "title": kernel.split("/")[-1], "code_file": "run.py",
             "language": "python", "kernel_type": "script", "is_private": True,
             "enable_gpu": getattr(a, "gpu", None) is not False, "enable_internet": True,
-            "dataset_sources": sorted(set(mirrored.values())),
+            # KAGGLE_WEIGHTS="<user>/<dataset>": private dataset with the SSL4EO checkpoints
+            "dataset_sources": sorted(set(mirrored.values())
+                                      | ({os.environ["KAGGLE_WEIGHTS"]}
+                                         if os.environ.get("KAGGLE_WEIGHTS") else set())),
             "competition_sources": [], "kernel_sources": [], "model_sources": []}
     (build / "kernel-metadata.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     out_dir = ROOT / "outputs" / "kaggle" / safe / sha

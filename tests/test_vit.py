@@ -103,3 +103,35 @@ def test_missing_weights_come_from_the_hub_repo(monkeypatch, tmp_path) -> None:
     assert resolve_weights("weights/not-on-disk.pth") == "x.pth"
     assert got["repo"] == "me/ssl4eo" and got["name"] == "not-on-disk.pth"
     assert got["repo_type"] == "dataset"
+
+
+@pytest.mark.parametrize("arm", ["opt", "sar", "early", "late", "gate_global", "gate_spatial"])
+def test_exp1_vit_experiment_builds_every_arm(arm) -> None:
+    """The experiment config a real job uses (this was broken: exp1_pilot forced CNN options
+    onto the ViT and the Kaggle run died on `width`)."""
+    import torch
+    from hydra import compose, initialize
+    from hydra.utils import instantiate
+
+    with initialize(config_path="../configs", version_base="1.3"):
+        cfg = compose(config_name="config", overrides=[
+            "+experiment=exp1_vit", "data.data_uri=x/y", f"model={arm}",
+            "model.encoder.pretrained=null", "model.encoder.depth=1", "model.encoder.dim=48",
+            "model.encoder.heads=2"])
+    assert "width" not in cfg.model.encoder and cfg.optim.lr == 1e-4
+    net = instantiate(cfg.model).eval()
+    mods = net.required_modalities
+    x = {"optical": torch.randn(2, 12, 120, 120), "sar": torch.randn(2, 2, 120, 120)}
+    out = net({m: x[m] for m in mods} | {m: None for m in x if m not in mods})
+    assert out.shape == (2, 19) and torch.isfinite(out).all()
+
+
+def test_weights_found_in_weights_dir(monkeypatch, tmp_path) -> None:
+    from src.vit import resolve_weights
+
+    monkeypatch.chdir(tmp_path)  # no local weights/ here
+    (tmp_path / "ds").mkdir()
+    (tmp_path / "ds" / "B2_vits16_mae_ep99_enc.pth").write_bytes(b"x")
+    monkeypatch.setenv("WEIGHTS_DIR", str(tmp_path / "ds"))
+    assert resolve_weights("weights/B2_vits16_mae_ep99_enc.pth") == str(
+        tmp_path / "ds" / "B2_vits16_mae_ep99_enc.pth")

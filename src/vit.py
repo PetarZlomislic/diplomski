@@ -14,15 +14,19 @@ S2_B10_INDEX = 10  # SSL4EO-S12 S2 checkpoints are L1C (13 bands, B01..B12 incl.
 
 
 def resolve_weights(path: str) -> str:
-    """The checkpoint at `path`, or, if it is missing and WEIGHTS_REPO ("<user>/<dataset>") is
-    set, the file of the same name from that Hub dataset repo (private repos use HF_TOKEN).
-    Checkpoints are git-ignored, so a remote job gets them from the Hub, not from the clone."""
+    """The checkpoint at `path`; else the file of the same name in $WEIGHTS_DIR (a mounted
+    dataset); else, if WEIGHTS_REPO ("<user>/<dataset>") is set, from that Hub dataset repo
+    (private repos use HF_TOKEN). Checkpoints are git-ignored, so a remote job has to get
+    them from one of these, not from the clone."""
     if Path(path).exists():
         return path
+    if d := os.environ.get("WEIGHTS_DIR"):
+        if (Path(d) / Path(path).name).exists():
+            return str(Path(d) / Path(path).name)
     repo = os.environ.get("WEIGHTS_REPO")
     if not repo:
-        raise FileNotFoundError(f"{path} not found; put the SSL4EO-S12 checkpoints in weights/ "
-                                "or set WEIGHTS_REPO=<user>/<hub dataset repo> holding them")
+        raise FileNotFoundError(f"{path} not found; put the SSL4EO-S12 checkpoints in weights/, "
+                                "set WEIGHTS_DIR, or set WEIGHTS_REPO=<user>/<hub dataset repo>")
     from huggingface_hub import hf_hub_download
 
     return hf_hub_download(repo, Path(path).name, repo_type="dataset",

@@ -147,6 +147,14 @@ def main() -> int:
     env = os.environ | {"REPO_SHA": sha, "PYTHONUNBUFFERED": "1"}
     if STAMPED:
         env |= {"RUN_ENV": "kaggle", "HYDRA_OVERRIDES": setting("HYDRA_OVERRIDES")}
+    found = sorted((KAGGLE / "input").glob("**/*_vits16_mae_ep99_enc.pth"))
+    if found:  # an attached dataset holding the SSL4EO checkpoints (KAGGLE_WEIGHTS)
+        env["WEIGHTS_DIR"] = str(found[0].parent)
+        log("weights_mounted", path=env["WEIGHTS_DIR"])
+    if weights_repo := setting("WEIGHTS_REPO"):  # src/vit.py downloads missing checkpoints
+        env["WEIGHTS_REPO"] = weights_repo
+        if token := hf_token():
+            env["HF_TOKEN"] = token
     base = dest / "datasets" if KAGGLE.exists() else Path("/datasets")
     if mirrors := dict(m.split("=", 1) for m in setting("KAGGLE_MIRRORS").split()):
         link_mirrors(base, mirrors)
